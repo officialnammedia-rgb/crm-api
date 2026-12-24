@@ -30,8 +30,15 @@ yarn-error.*
 .DS_Store
 *.pem
 
-# local env files
-.env*.local
+# local env files (never commit secrets!)
+.env
+.env.*
+!.env.example
+!backend/.env.example
+
+# backend build artifacts
+backend/node_modules/
+backend/dist/
 
 # typescript
 *.tsbuildinfo

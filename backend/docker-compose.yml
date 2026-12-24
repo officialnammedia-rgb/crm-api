@@ -1,0 +1,97 @@
+name: isp-crm
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-isp_crm}
+      POSTGRES_USER: ${POSTGRES_USER:-crm_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      API_DB_USER: ${API_DB_USER:-api_user}
+      API_DB_PASSWORD: ${API_DB_PASSWORD:?Set API_DB_PASSWORD in .env}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - ./db/02-app-role.sh:/docker-entrypoint-initdb.d/02-app-role.sh:ro
+    networks:
+      - internal
+    # Security: port 5432 is intentionally NOT published to the host or internet.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-crm_admin} -d ${POSTGRES_DB:-isp_crm}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      HOST: 0.0.0.0
+      # Security: API connects ONLY as non-superuser NOBYPASSRLS role (never crm_admin!).
+      DATABASE_URL: postgres://${API_DB_USER:-api_user}:${API_DB_PASSWORD}@postgres:5432/${POSTGRES_DB:-isp_crm}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-24h}
+      OTP_HMAC_SECRET: ${OTP_HMAC_SECRET:?Set OTP_HMAC_SECRET in .env}
+      SUPER_ADMIN_PHONE: ${SUPER_ADMIN_PHONE:-8810541185}
+      PLATFORM_NAME: ${PLATFORM_NAME:-Next 19}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://crm-api.namankumar.dev}
+      PAYMENTS_ENABLED: ${PAYMENTS_ENABLED:-false}
+      OTP_SANDBOX_MODE: ${OTP_SANDBOX_MODE:-false}
+      SMS_PROVIDER: ${SMS_PROVIDER:-none}
+      MSG91_AUTH_KEY: ${MSG91_AUTH_KEY:-}
+      MSG91_TEMPLATE_ID: ${MSG91_TEMPLATE_ID:-}
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
+      RAZORPAY_PLAN_ID: ${RAZORPAY_PLAN_ID:-}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
+    networks:
+      - internal
+    # Security: API port 4000 is reachable only by Caddy over the internal Docker network.
+    deploy:
+      resources:
+        limits:
+          memory: 768M
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      API_DOMAIN: ${API_DOMAIN:-crm-api.namankumar.dev}
+      ACME_EMAIL: ${ACME_EMAIL:-ceo.namxdigtal@gmail.com}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - internal
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+networks:
+  internal:
+    driver: bridge
+
+volumes:
+  pg_data:
+  caddy_data:
+  caddy_config:

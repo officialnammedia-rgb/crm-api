@@ -1,17 +1,20 @@
 {
   "expo": {
-    "name": "NIX19",
-    "slug": "NIX19",
+    "name": "Next 19",
+    "slug": "next-19-crm",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#050507",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.next19.ispcrm"
     },
     "android": {
+      "package": "com.next19.ispcrm",
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#050507",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -19,7 +22,12 @@
       "predictiveBackGestureEnabled": false
     },
     "web": {
-      "favicon": "./assets/favicon.png"
-    }
+      "favicon": "./assets/favicon.png",
+      "name": "Next 19 — ISP CRM"
+    },
+    "plugins": [
+      "expo-sharing",
+      "expo-secure-store"
+    ]
   }
 }

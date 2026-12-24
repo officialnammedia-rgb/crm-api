@@ -1,0 +1,11 @@
+node_modules
+dist
+.env
+.env.*
+*.log
+supabase
+db
+Caddyfile
+docker-compose.yml
+deploy.sh
+README.md

@@ -1,0 +1,2055 @@
+import Fastify, { FastifyReply, FastifyRequest } from 'fastify';
+import cors from '@fastify/cors';
+import helmet from '@fastify/helmet';
+import rateLimit from '@fastify/rate-limit';
+import pg from 'pg';
+import { z } from 'zod';
+import { config } from './config.js';
+import {
+  isValidUuid,
+  pingDatabase,
+  pool,
+  verifyNonSuperuserRole,
+  withScope,
+} from './db.js';
+import {
+  AuthTokenPayload,
+  derivePrefix,
+  dispatchSmsOtp,
+  generateOtp6,
+  hashOtp,
+  maskPhone,
+  normalizePhone10,
+  safeEqualHex,
+  signJwt,
+  verifyJwt,
+  verifyRazorpaySignature,
+} from './security.js';
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    auth?: AuthTokenPayload;
+    rawBody?: Buffer;
+  }
+}
+
+const DEFAULT_COLLECTOR_PERMISSIONS: Record<string, boolean> = {
+  collect_offline: true,
+  collect_online: true,
+  record_advance: true,
+  add_customer: false,
+  edit_customer: false,
+  manage_followups: true,
+  undo_payment: false,
+  view_all_customers: false,
+  view_revenue: false,
+};
+
+function getTermDays(months: number): number {
+  if (months === 3) return 90;
+  if (months === 6) return 180;
+  if (months === 12) return 365;
+  return 30;
+}
+
+function addDaysISO(baseISO: string, days: number): string {
+  const base = new Date(`${baseISO.slice(0, 10)}T00:00:00Z`);
+  if (Number.isNaN(base.getTime())) {
+    const now = new Date();
+    now.setUTCDate(now.getUTCDate() + days);
+    return now.toISOString().slice(0, 10);
+  }
+  base.setUTCDate(base.getUTCDate() + days);
+  return base.toISOString().slice(0, 10);
+}
+
+function todayISO(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function formatBillingCycle(): string {
+  return new Date().toLocaleDateString('en-IN', {
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function computeTaxForAmount(
+  amount: number,
+  tenant: {
+    gst_enabled: boolean;
+    tax_label: string;
+    tax_rate: number | string;
+    tax_inclusive: boolean;
+  }
+) {
+  const rate = Number(tenant.tax_rate || 0);
+  if (!tenant.gst_enabled || rate <= 0) {
+    return {
+      taxLabel: null as string | null,
+      taxRate: null as number | null,
+      taxAmount: null as number | null,
+      taxInclusive: null as boolean | null,
+      finalAmount: Math.round(amount),
+    };
+  }
+  if (tenant.tax_inclusive) {
+    return {
+      taxLabel: tenant.tax_label || 'GST',
+      taxRate: rate,
+      taxAmount: Math.round((amount * rate) / (100 + rate)),
+      taxInclusive: true,
+      finalAmount: Math.round(amount),
+    };
+  }
+  const taxAmount = Math.round((amount * rate) / 100);
+  return {
+    taxLabel: tenant.tax_label || 'GST',
+    taxRate: rate,
+    taxAmount,
+    taxInclusive: false,
+    finalAmount: Math.round(amount + taxAmount),
+  };
+}
+
+const app = Fastify({
+  logger: {
+    level: config.env === 'production' ? 'info' : 'debug',
+    redact: [
+      'req.headers.authorization',
+      'body.otp',
+      'body.code',
+      'body.otpCode',
+      'body.razorpay_signature',
+    ],
+  },
+  trustProxy: true, // Behind Caddy reverse proxy
+  bodyLimit: 1024 * 1024 * 2, // 2 MB max (supports compressed logo data URI)
+});
+
+// Capture raw body for Razorpay HMAC webhook signature verification
+app.addContentTypeParser(
+  'application/json',
+  { parseAs: 'buffer' },
+  (req, body, done) => {
+    const buf = Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf8');
+    req.rawBody = buf;
+    try {
+      const parsed = buf.length ? JSON.parse(buf.toString('utf8')) : {};
+      done(null, parsed);
+    } catch (err) {
+      done(err as Error, undefined);
+    }
+  }
+);
+
+await app.register(helmet, {
+  contentSecurityPolicy: false,
+  hsts: { maxAge: 31536000, includeSubDomains: true },
+});
+
+await app.register(cors, {
+  origin: (origin, cb) => {
+    // Allow native mobile apps (no Origin header) & configured web origins
+    if (!origin) return cb(null, true);
+    if (
+      config.corsOrigins.length === 0 ||
+      config.corsOrigins.includes(origin) ||
+      config.corsOrigins.includes('*')
+    ) {
+      return cb(null, true);
+    }
+    return cb(new Error('Origin not allowed'), false);
+  },
+  credentials: true,
+});
+
+await app.register(rateLimit, {
+  max: 120,
+  timeWindow: '1 minute',
+});
+
+// Auth middleware helpers
+async function requireAuth(req: FastifyRequest, reply: FastifyReply) {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) {
+    return reply.code(401).send({ error: 'Missing bearer token' });
+  }
+  try {
+    const token = header.slice('Bearer '.length).trim();
+    req.auth = verifyJwt(token);
+  } catch {
+    return reply.code(401).send({ error: 'Invalid or expired token' });
+  }
+}
+
+async function requireSuperAdmin(req: FastifyRequest, reply: FastifyReply) {
+  await requireAuth(req, reply);
+  if (reply.sent) return;
+  if (req.auth?.app_role !== 'superadmin') {
+    return reply.code(403).send({ error: 'Super admin access required' });
+  }
+}
+
+async function requireTenantMember(req: FastifyRequest, reply: FastifyReply) {
+  await requireAuth(req, reply);
+  if (reply.sent) return;
+  if (
+    !req.auth?.tenant_id ||
+    !isValidUuid(req.auth.tenant_id) ||
+    (req.auth.app_role !== 'admin' && req.auth.app_role !== 'collector')
+  ) {
+    return reply.code(403).send({ error: 'Valid tenant scope required' });
+  }
+}
+
+async function requireTenantOwner(req: FastifyRequest, reply: FastifyReply) {
+  await requireTenantMember(req, reply);
+  if (reply.sent) return;
+  if (req.auth?.app_role !== 'admin') {
+    return reply.code(403).send({ error: 'ISP owner access required' });
+  }
+}
+
+/**
+ * Loads live tenant status + collector permissions inside an RLS-scoped transaction.
+ * Never trusts stale JWT permissions or suspended workspaces.
+ */
+async function loadActiveActor(
+  client: pg.PoolClient,
+  auth: AuthTokenPayload
+): Promise<{
+  ok: boolean;
+  statusCode?: number;
+  error?: string;
+  tenant?: any;
+  collector?: {
+    id: string;
+    name: string;
+    areaIds: string[];
+    permissions: Record<string, boolean>;
+  } | null;
+}> {
+  const tRes = await client.query(`SELECT * FROM public.tenants WHERE id = $1`, [
+    auth.tenant_id,
+  ]);
+  const tenant = tRes.rows[0];
+  if (!tenant) {
+    return { ok: false, statusCode: 404, error: 'ISP workspace not found' };
+  }
+  if (tenant.status === 'suspended') {
+    return { ok: false, statusCode: 403, error: 'ISP workspace is suspended' };
+  }
+  if (auth.app_role === 'admin') {
+    return { ok: true, tenant, collector: null };
+  }
+  if (!auth.collector_id || !isValidUuid(auth.collector_id)) {
+    return { ok: false, statusCode: 403, error: 'Invalid collector identity' };
+  }
+  const cRes = await client.query(
+    `SELECT id, name, area_ids, permissions, active FROM public.collectors WHERE id = $1`,
+    [auth.collector_id]
+  );
+  const col = cRes.rows[0];
+  if (!col || !col.active) {
+    return { ok: false, statusCode: 403, error: 'Collector account is disabled' };
+  }
+  return {
+    ok: true,
+    tenant,
+    collector: {
+      id: col.id,
+      name: col.name,
+      areaIds: Array.isArray(col.area_ids) ? col.area_ids : [],
+      permissions: { ...DEFAULT_COLLECTOR_PERMISSIONS, ...(col.permissions || {}) },
+    },
+  };
+}
+
+function actorCan(
+  actor: { collector?: { permissions: Record<string, boolean> } | null },
+  perm: string
+): boolean {
+  if (!actor.collector) return true; // Owner/admin has all permissions
+  return Boolean(actor.collector.permissions[perm]);
+}
+
+function collectorCanAccessCustomer(
+  actor: {
+    collector?: {
+      id: string;
+      areaIds: string[];
+      permissions: Record<string, boolean>;
+    } | null;
+  },
+  customer: { collector_id?: string | null; area_id?: string | null }
+): boolean {
+  if (!actor.collector) return true;
+  if (actor.collector.permissions.view_all_customers) return true;
+  return (
+    customer.collector_id === actor.collector.id ||
+    (Boolean(customer.area_id) &&
+      actor.collector.areaIds.includes(customer.area_id!))
+  );
+}
+
+async function writeAudit(
+  client: pg.PoolClient,
+  tenantId: string | null,
+  auth: AuthTokenPayload | undefined,
+  event: string,
+  actorOverride?: string,
+  roleOverride?: string
+) {
+  await client.query(
+    `INSERT INTO public.audit_logs (tenant_id, actor, role, event) VALUES ($1, $2, $3, $4)`,
+    [
+      tenantId,
+      actorOverride ?? (auth ? maskPhone(auth.phone) : 'System'),
+      roleOverride ?? (auth?.app_role ?? 'system'),
+      event,
+    ]
+  );
+}
+
+function dbErrStatus(err: any): { code: number; msg: string } {
+  const pgCode = err?.code as string | undefined;
+  if (pgCode === '23505') return { code: 409, msg: 'Record already exists (duplicate value).' };
+  if (pgCode === '23503') return { code: 400, msg: 'Invalid reference (cross-tenant or missing record).' };
+  if (pgCode === '22P02') return { code: 400, msg: 'Invalid identifier or value format.' };
+  if (pgCode === '23514') return { code: 400, msg: 'Value violates database constraint.' };
+  return { code: 500, msg: 'Internal server error' };
+}
+
+// ============================================================================
+// 1. PUBLIC HEALTH CHECK (verifies API + Postgres + active RLS enforcement)
+// ============================================================================
+app.get('/health', async (_req, reply) => {
+  const dbOk = await pingDatabase();
+  let rlsEnforced = false;
+  if (dbOk) {
+    try {
+      const roleInfo = await verifyNonSuperuserRole();
+      rlsEnforced = !roleInfo.isSuper && !roleInfo.bypassRls;
+    } catch {
+      rlsEnforced = false;
+    }
+  }
+  const ok = dbOk && (config.env !== 'production' || rlsEnforced);
+  return reply.code(ok ? 200 : 503).send({
+    status: ok ? 'ok' : 'degraded',
+    service: 'isp-crm-api',
+    db: dbOk ? 'connected' : 'unreachable',
+    rlsEnforced,
+    paymentsEnabled: config.paymentsEnabled,
+    uptimeSeconds: Math.round(process.uptime()),
+    timestamp: new Date().toISOString(),
+  });
+});
+
+// Helper: find account by EXACT normalized 10-digit phone
+async function findAccountByPhone(phone10: string) {
+  if (phone10 === config.superAdminPhone) {
+    return {
+      role: 'superadmin' as const,
+      sub: 'superadmin',
+      label: `${config.platformName} Super Admin`,
+    };
+  }
+
+  return withScope({ role: 'system' }, async (client) => {
+    const tenantRes = await client.query(
+      `SELECT id, business_name, status
+       FROM public.tenants
+       WHERE right(regexp_replace(owner_phone, '[^0-9]', '', 'g'), 10) = $1
+       LIMIT 1`,
+      [phone10]
+    );
+    if (tenantRes.rows[0]) {
+      return {
+        role: 'admin' as const,
+        sub: tenantRes.rows[0].id as string,
+        tenantId: tenantRes.rows[0].id as string,
+        tenantStatus: tenantRes.rows[0].status as string,
+        label: `${tenantRes.rows[0].business_name} (Owner)`,
+      };
+    }
+
+    const colRes = await client.query(
+      `SELECT c.id, c.tenant_id, c.name, c.active, t.business_name, t.status AS tenant_status
+       FROM public.collectors c
+       JOIN public.tenants t ON t.id = c.tenant_id
+       WHERE right(regexp_replace(c.phone, '[^0-9]', '', 'g'), 10) = $1
+       LIMIT 1`,
+      [phone10]
+    );
+    if (colRes.rows[0]) {
+      return {
+        role: 'collector' as const,
+        sub: colRes.rows[0].id as string,
+        tenantId: colRes.rows[0].tenant_id as string,
+        collectorId: colRes.rows[0].id as string,
+        collectorActive: Boolean(colRes.rows[0].active),
+        tenantStatus: colRes.rows[0].tenant_status as string,
+        label: `${colRes.rows[0].name} (${colRes.rows[0].business_name})`,
+      };
+    }
+    return null;
+  });
+}
+
+// ============================================================================
+// 2. OTP-ONLY AUTHENTICATION & FREE-ACCESS REGISTRATION
+// ============================================================================
+app.post(
+  '/v1/auth/otp/request',
+  { config: { rateLimit: { max: 5, timeWindow: '1 minute' } } },
+  async (req, reply) => {
+    const body = z
+      .object({
+        phone: z.string().min(8).max(20),
+        purpose: z.enum(['login', 'register']).default('login'),
+      })
+      .safeParse(req.body);
+    if (!body.success) {
+      return reply.code(400).send({ error: 'Invalid phone number or purpose' });
+    }
+
+    const phone10 = normalizePhone10(body.data.phone);
+    if (phone10.length !== 10) {
+      return reply.code(400).send({ error: 'Enter a valid 10-digit mobile number' });
+    }
+
+    const state = await withScope({ role: 'system' }, async (client) => {
+      const lockRes = await client.query(
+        `SELECT locked_until FROM public.otp_lockouts WHERE phone = $1`,
+        [phone10]
+      );
+      if (
+        lockRes.rows[0] &&
+        new Date(lockRes.rows[0].locked_until).getTime() > Date.now()
+      ) {
+        const wait = Math.ceil(
+          (new Date(lockRes.rows[0].locked_until).getTime() - Date.now()) / 1000
+        );
+        return { blocked: 429, error: `Too many failed attempts. Try again in ${wait}s.` };
+      }
+
+      const recent = await client.query(
+        `SELECT resend_available_at FROM public.otp_challenges
+         WHERE phone = $1 AND purpose = $2 AND consumed_at IS NULL
+         ORDER BY created_at DESC LIMIT 1`,
+        [phone10, body.data.purpose]
+      );
+      if (
+        recent.rows[0] &&
+        new Date(recent.rows[0].resend_available_at).getTime() > Date.now()
+      ) {
+        const wait = Math.ceil(
+          (new Date(recent.rows[0].resend_available_at).getTime() - Date.now()) / 1000
+        );
+        return {
+          blocked: 429,
+          error: `Please wait ${wait}s before requesting another OTP.`,
+          cooldownSeconds: wait,
+        };
+      }
+      return { blocked: 0 };
+    });
+
+    if (state.blocked) {
+      return reply.code(state.blocked).send({
+        error: state.error,
+        cooldownSeconds: state.cooldownSeconds,
+      });
+    }
+
+    const account = await findAccountByPhone(phone10);
+    if (body.data.purpose === 'login') {
+      if (!account) {
+        return reply
+          .code(404)
+          .send({ error: 'No account found for this mobile number.' });
+      }
+      if (account.role !== 'superadmin' && account.tenantStatus === 'suspended') {
+        return reply
+          .code(403)
+          .send({ error: 'This ISP workspace is suspended.' });
+      }
+      if (account.role === 'collector' && !account.collectorActive) {
+        return reply.code(403).send({ error: 'Collector account is disabled.' });
+      }
+    } else if (account) {
+      return reply
+        .code(409)
+        .send({ error: 'This phone is already registered. Sign in with OTP.' });
+    }
+
+    const code = generateOtp6();
+    const otpHash = hashOtp(phone10, body.data.purpose, code);
+    const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
+    const resendAt = new Date(Date.now() + 30 * 1000);
+
+    await withScope({ role: 'system' }, async (client) => {
+      await client.query(
+        `INSERT INTO public.otp_challenges (phone, purpose, otp_hash, expires_at, resend_available_at)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [phone10, body.data.purpose, otpHash, expiresAt, resendAt]
+      );
+      // Opportunistically prune old OTP records
+      await client.query(
+        `DELETE FROM public.otp_challenges WHERE expires_at < now() - interval '1 day'`
+      );
+    });
+
+    const sms = await dispatchSmsOtp(phone10, code);
+    if (!sms.delivered && !config.otpSandboxMode) {
+      return reply.code(503).send({
+        error: 'SMS OTP delivery is not configured on the server.',
+      });
+    }
+
+    return reply.send({
+      ok: true,
+      cooldownSeconds: 30,
+      rolePreview: account?.label,
+      ...(config.otpSandboxMode ? { sandboxOtp: code } : {}),
+    });
+  }
+);
+
+app.post(
+  '/v1/auth/otp/verify',
+  { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+  async (req, reply) => {
+    const body = z
+      .object({
+        phone: z.string().min(8).max(20),
+        code: z.string().regex(/^\d{6}$/),
+      })
+      .safeParse(req.body);
+    if (!body.success) {
+      return reply.code(400).send({ error: 'Enter a valid phone and 6-digit OTP' });
+    }
+
+    const phone10 = normalizePhone10(body.data.phone);
+
+    const check = await withScope({ role: 'system' }, async (client) => {
+      const lockRes = await client.query(
+        `SELECT locked_until FROM public.otp_lockouts WHERE phone = $1`,
+        [phone10]
+      );
+      if (
+        lockRes.rows[0] &&
+        new Date(lockRes.rows[0].locked_until).getTime() > Date.now()
+      ) {
+        return { ok: false, code: 429, error: 'Temporarily locked. Try again shortly.' };
+      }
+
+      const chalRes = await client.query(
+        `SELECT * FROM public.otp_challenges
+         WHERE phone = $1 AND purpose = 'login' AND consumed_at IS NULL
+         ORDER BY created_at DESC LIMIT 1`,
+        [phone10]
+      );
+      const chal = chalRes.rows[0];
+      if (!chal) return { ok: false, code: 400, error: 'Request an OTP first.' };
+      if (new Date(chal.expires_at).getTime() < Date.now()) {
+        return { ok: false, code: 400, error: 'OTP expired. Request a new one.' };
+      }
+
+      const candidate = hashOtp(phone10, 'login', body.data.code);
+      if (!safeEqualHex(candidate, chal.otp_hash)) {
+        const nextAttempts = Number(chal.attempts) + 1;
+        await client.query(
+          `UPDATE public.otp_challenges SET attempts = $1 WHERE id = $2`,
+          [nextAttempts, chal.id]
+        );
+        if (nextAttempts >= Number(chal.max_attempts)) {
+          await client.query(
+            `INSERT INTO public.otp_lockouts (phone, locked_until)
+             VALUES ($1, $2)
+             ON CONFLICT (phone) DO UPDATE SET locked_until = EXCLUDED.locked_until`,
+            [phone10, new Date(Date.now() + 2 * 60 * 1000)]
+          );
+          return {
+            ok: false,
+            code: 429,
+            error: 'Too many invalid attempts. Locked for 2 minutes.',
+          };
+        }
+        return {
+          ok: false,
+          code: 401,
+          error: `Incorrect OTP. ${Number(chal.max_attempts) - nextAttempts} attempts left.`,
+        };
+      }
+
+      await client.query(
+        `UPDATE public.otp_challenges SET consumed_at = now() WHERE id = $1`,
+        [chal.id]
+      );
+      return { ok: true };
+    });
+
+    if (!check.ok) {
+      return reply.code(check.code || 400).send({ error: check.error });
+    }
+
+    const account = await findAccountByPhone(phone10);
+    if (!account) return reply.code(404).send({ error: 'Account not found.' });
+    if (account.role !== 'superadmin' && account.tenantStatus === 'suspended') {
+      return reply.code(403).send({ error: 'ISP workspace is suspended.' });
+    }
+    if (account.role === 'collector' && !account.collectorActive) {
+      return reply.code(403).send({ error: 'Collector account is disabled.' });
+    }
+
+    const token = signJwt({
+      sub: account.sub,
+      phone: phone10,
+      app_role: account.role,
+      tenant_id: account.role === 'superadmin' ? undefined : account.tenantId,
+      collector_id: account.role === 'collector' ? account.collectorId : undefined,
+    });
+
+    await withScope(
+      {
+        role: account.role,
+        tenantId: account.role === 'superadmin' ? undefined : account.tenantId,
+      },
+      async (client) => {
+        await writeAudit(
+          client,
+          account.role === 'superadmin' ? null : account.tenantId ?? null,
+          undefined,
+          'Signed in via verified OTP',
+          maskPhone(phone10),
+          account.role
+        );
+      }
+    );
+
+    return reply.send({
+      ok: true,
+      token,
+      session: {
+        authenticated: true,
+        phone: phone10,
+        role: account.role,
+        tenantId: account.role === 'superadmin' ? undefined : account.tenantId,
+        collectorId: account.role === 'collector' ? account.collectorId : undefined,
+        signedInAt: new Date().toISOString(),
+      },
+    });
+  }
+);
+
+app.post('/v1/auth/register', async (req, reply) => {
+  const schema = z.object({
+    businessName: z.string().min(2).max(100),
+    tagline: z.string().max(120).optional(),
+    logoUri: z.string().max(500000).optional(),
+    brandColor: z.string().max(16).default('#1E3A5F'),
+    ownerName: z.string().min(2).max(100),
+    ownerPhone: z.string().min(8).max(20),
+    city: z.string().max(60).optional(),
+    address: z.string().max(240).optional(),
+    gstEnabled: z.boolean().default(false),
+    gstin: z.string().max(24).optional(),
+    upiId: z.string().max(80).optional(),
+    mandateUpiHandle: z.string().max(80).optional(), // Optional while payments disabled
+    otpCode: z.string().regex(/^\d{6}$/),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return reply.code(400).send({ error: 'Invalid registration details' });
+  }
+  const d = parsed.data;
+  const phone10 = normalizePhone10(d.ownerPhone);
+  if (phone10.length !== 10) {
+    return reply.code(400).send({ error: 'Enter a valid 10-digit mobile number' });
+  }
+
+  // Verify no duplicate account
+  if (await findAccountByPhone(phone10)) {
+    return reply
+      .code(409)
+      .send({ error: 'This mobile number is already registered.' });
+  }
+
+  const prefix = derivePrefix(d.businessName, 'ISP');
+  const mandateRef = `free_access_${Date.now().toString(36)}`;
+
+  try {
+    const result = await withScope({ role: 'system' }, async (client) => {
+      const lockRes = await client.query(
+        `SELECT locked_until FROM public.otp_lockouts WHERE phone = $1`,
+        [phone10]
+      );
+      if (
+        lockRes.rows[0] &&
+        new Date(lockRes.rows[0].locked_until).getTime() > Date.now()
+      ) {
+        return { error: 'Temporarily locked. Try again shortly.', status: 429 };
+      }
+
+      const chalRes = await client.query(
+        `SELECT * FROM public.otp_challenges
+         WHERE phone = $1 AND purpose = 'register' AND consumed_at IS NULL
+         ORDER BY created_at DESC LIMIT 1`,
+        [phone10]
+      );
+      const chal = chalRes.rows[0];
+      if (!chal || new Date(chal.expires_at).getTime() < Date.now()) {
+        return {
+          error: 'OTP expired or missing. Request a new OTP.',
+          status: 400,
+        };
+      }
+      if (!safeEqualHex(hashOtp(phone10, 'register', d.otpCode), chal.otp_hash)) {
+        const nextAttempts = Number(chal.attempts) + 1;
+        await client.query(
+          `UPDATE public.otp_challenges SET attempts = $1 WHERE id = $2`,
+          [nextAttempts, chal.id]
+        );
+        if (nextAttempts >= Number(chal.max_attempts)) {
+          await client.query(
+            `INSERT INTO public.otp_lockouts (phone, locked_until)
+             VALUES ($1, $2)
+             ON CONFLICT (phone) DO UPDATE SET locked_until = EXCLUDED.locked_until`,
+            [phone10, new Date(Date.now() + 2 * 60 * 1000)]
+          );
+          return {
+            error: 'Too many invalid attempts. Locked for 2 minutes.',
+            status: 429,
+          };
+        }
+        return { error: 'Incorrect OTP code.', status: 401 };
+      }
+
+      await client.query(
+        `UPDATE public.otp_challenges SET consumed_at = now() WHERE id = $1`,
+        [chal.id]
+      );
+
+      // Payment gateway disabled right now: grant full active Standard Plan immediately!
+      const tRes = await client.query(
+        `INSERT INTO public.tenants (
+           business_name, tagline, logo_url, brand_color, owner_name, owner_phone,
+           support_phone, city, address, gst_enabled, gstin, upi_id, upi_payee_name,
+           bill_prefix, user_prefix, status, saas_monthly_fee, renewal_date
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'active',$16,current_date + 30)
+         RETURNING *`,
+        [
+          d.businessName.trim(),
+          d.tagline?.trim() || 'Broadband & Internet Services',
+          d.logoUri || null,
+          d.brandColor,
+          d.ownerName.trim(),
+          phone10,
+          phone10,
+          d.city?.trim() || '',
+          d.address?.trim() || '',
+          d.gstEnabled,
+          d.gstin?.trim().toUpperCase() || '',
+          d.upiId?.trim() || '',
+          d.businessName.trim(),
+          prefix,
+          prefix.slice(0, 2) || 'ID',
+          config.standardMonthlyPrice,
+        ]
+      );
+      const tenant = tRes.rows[0];
+
+      await client.query(
+        `INSERT INTO public.mandates (
+           tenant_id, mandate_id, provider, status, auth_amount, upi_handle,
+           recurring_amount, trial_starts_at, trial_ends_at, next_debit_date, auto_debit_enabled
+         ) VALUES ($1,$2,'manual_free_access','active',0,$3,$4,current_date,current_date + 30,current_date + 30,false)`,
+        [
+          tenant.id,
+          mandateRef,
+          d.mandateUpiHandle?.trim() || d.upiId?.trim() || null,
+          config.standardMonthlyPrice,
+        ]
+      );
+
+      await client.query(
+        `INSERT INTO public.areas (tenant_id, name, code) VALUES ($1, 'Zone 1', 'Z1')`,
+        [tenant.id]
+      );
+      await client.query(
+        `INSERT INTO public.plans (tenant_id, name, speed_mbps, price, cycle_days) VALUES
+         ($1, 'Basic 50', 50, 499, 30),
+         ($1, 'Home 100', 100, 699, 30),
+         ($1, 'Fiber 200', 200, 999, 30)`,
+        [tenant.id]
+      );
+      await writeAudit(
+        client,
+        tenant.id,
+        undefined,
+        `Registered ISP "${tenant.business_name}" · Full Standard Plan unlocked`,
+        maskPhone(phone10),
+        'admin'
+      );
+
+      return { tenant };
+    });
+
+    if ('error' in result) {
+      return reply.code(result.status || 400).send({ error: result.error });
+    }
+
+    const token = signJwt({
+      sub: result.tenant.id,
+      phone: phone10,
+      app_role: 'admin',
+      tenant_id: result.tenant.id,
+    });
+
+    return reply.code(201).send({
+      ok: true,
+      token,
+      tenantId: result.tenant.id,
+      mandateId: mandateRef,
+    });
+  } catch (err) {
+    const mapped = dbErrStatus(err);
+    return reply.code(mapped.code).send({ error: mapped.msg });
+  }
+});
+
+app.get('/v1/auth/me', { preHandler: requireAuth }, async (req) => {
+  return { ok: true, auth: req.auth };
+});
+
+// ============================================================================
+// 3. TENANT-ISOLATED WORKSPACE READ (RLS + Collector Scope Enforced)
+// ============================================================================
+app.get('/v1/workspace', { preHandler: requireTenantMember }, async (req, reply) => {
+  const { tenant_id, app_role } = req.auth!;
+  return withScope({ role: app_role, tenantId: tenant_id }, async (client) => {
+    const actor = await loadActiveActor(client, req.auth!);
+    if (!actor.ok) {
+      return reply.code(actor.statusCode || 403).send({ error: actor.error });
+    }
+
+    const [mandate, areas, plans, collectors, customers, bills, payments, settlements, auditLogs] =
+      await Promise.all([
+        client.query(`SELECT * FROM public.mandates WHERE tenant_id = $1`, [tenant_id]),
+        client.query(`SELECT * FROM public.areas ORDER BY created_at ASC`),
+        client.query(`SELECT * FROM public.plans ORDER BY price ASC`),
+        client.query(`SELECT * FROM public.collectors ORDER BY created_at ASC`),
+        client.query(`SELECT * FROM public.customers ORDER BY created_at DESC`),
+        client.query(`SELECT * FROM public.bills ORDER BY issued_at DESC LIMIT 300`),
+        client.query(`SELECT * FROM public.payments ORDER BY timestamp DESC LIMIT 300`),
+        client.query(`SELECT * FROM public.settlements ORDER BY timestamp DESC LIMIT 100`),
+        client.query(`SELECT * FROM public.audit_logs ORDER BY created_at DESC LIMIT 50`),
+      ]);
+
+    // Server-side scoping for collectors (don't even send unauthorized customer rows!)
+    const scopedCustomers = actor.collector
+      ? customers.rows.filter((c) => collectorCanAccessCustomer(actor, c))
+      : customers.rows;
+    const allowedCustIds = new Set(scopedCustomers.map((c) => c.id));
+    const scopedBills = actor.collector
+      ? bills.rows.filter((b) => allowedCustIds.has(b.customer_id))
+      : bills.rows;
+    const scopedPayments = actor.collector
+      ? payments.rows.filter((p) => allowedCustIds.has(p.customer_id))
+      : payments.rows;
+    const scopedCollectors = actor.collector
+      ? collectors.rows.filter((c) => c.id === actor.collector!.id)
+      : collectors.rows;
+    const scopedSettlements = actor.collector
+      ? settlements.rows.filter((s) => s.collector_id === actor.collector!.id)
+      : settlements.rows;
+
+    return {
+      tenant: actor.tenant,
+      mandate: mandate.rows[0] || null,
+      areas: areas.rows,
+      plans: plans.rows,
+      collectors: scopedCollectors,
+      customers: scopedCustomers,
+      bills: scopedBills,
+      payments: scopedPayments,
+      settlements: scopedSettlements,
+      auditLogs: actor.collector ? [] : auditLogs.rows,
+    };
+  });
+});
+
+// ============================================================================
+// 4. SETTINGS (ISP Owner Only)
+// ============================================================================
+app.patch('/v1/settings', { preHandler: requireTenantOwner }, async (req, reply) => {
+  const body = z
+    .object({
+      businessName: z.string().min(2).max(100).optional(),
+      tagline: z.string().max(120).optional(),
+      logoUri: z.string().max(500000).nullable().optional(),
+      brandColor: z.string().max(16).optional(),
+      ownerName: z.string().min(2).max(100).optional(),
+      supportPhone: z.string().max(24).optional(),
+      supportEmail: z.string().max(120).optional(),
+      website: z.string().max(120).optional(),
+      address: z.string().max(240).optional(),
+      city: z.string().max(60).optional(),
+      state: z.string().max(60).optional(),
+      postalCode: z.string().max(16).optional(),
+      gstEnabled: z.boolean().optional(),
+      gstin: z.string().max(24).optional(),
+      taxLabel: z.string().max(16).optional(),
+      taxRate: z.number().min(0).max(100).optional(),
+      taxInclusive: z.boolean().optional(),
+      bankName: z.string().max(80).optional(),
+      bankAccountNumber: z.string().max(40).optional(),
+      bankIfsc: z.string().max(20).optional(),
+      currencySymbol: z.string().max(6).optional(),
+      countryCode: z.string().max(6).optional(),
+      upiId: z.string().max(80).optional(),
+      upiPayeeName: z.string().max(100).optional(),
+      billPrefix: z.string().min(1).max(10).optional(),
+      userPrefix: z.string().min(1).max(10).optional(),
+      invoiceTerms: z.string().max(500).optional(),
+    })
+    .safeParse(req.body);
+  if (!body.success) return reply.code(400).send({ error: 'Invalid settings update' });
+  const d = body.data;
+  const tenantId = req.auth!.tenant_id!;
+
+  try {
+    return await withScope({ role: 'admin', tenantId }, async (client) => {
+      const res = await client.query(
+        `UPDATE public.tenants SET
+           business_name = COALESCE($1, business_name),
+           tagline = COALESCE($2, tagline),
+           logo_url = CASE WHEN $3::boolean THEN $4 ELSE logo_url END,
+           brand_color = COALESCE($5, brand_color),
+           owner_name = COALESCE($6, owner_name),
+           support_phone = COALESCE($7, support_phone),
+           support_email = COALESCE($8, support_email),
+           website = COALESCE($9, website),
+           address = COALESCE($10, address),
+           city = COALESCE($11, city),
+           state = COALESCE($12, state),
+           postal_code = COALESCE($13, postal_code),
+           gst_enabled = COALESCE($14, gst_enabled),
+           gstin = COALESCE($15, gstin),
+           tax_label = COALESCE($16, tax_label),
+           tax_rate = COALESCE($17, tax_rate),
+           tax_inclusive = COALESCE($18, tax_inclusive),
+           bank_name = COALESCE($19, bank_name),
+           bank_account_number = COALESCE($20, bank_account_number),
+           bank_ifsc = COALESCE($21, bank_ifsc),
+           currency_symbol = COALESCE($22, currency_symbol),
+           country_code = COALESCE($23, country_code),
+           upi_id = COALESCE($24, upi_id),
+           upi_payee_name = COALESCE($25, upi_payee_name),
+           bill_prefix = COALESCE($26, bill_prefix),
+           user_prefix = COALESCE($27, user_prefix),
+           invoice_terms = COALESCE($28, invoice_terms),
+           updated_at = now()
+         WHERE id = $29
+         RETURNING *`,
+        [
+          d.businessName ?? null,
+          d.tagline ?? null,
+          d.logoUri !== undefined,
+          d.logoUri ?? null,
+          d.brandColor ?? null,
+          d.ownerName ?? null,
+          d.supportPhone ?? null,
+          d.supportEmail ?? null,
+          d.website ?? null,
+          d.address ?? null,
+          d.city ?? null,
+          d.state ?? null,
+          d.postalCode ?? null,
+          d.gstEnabled ?? null,
+          d.gstin !== undefined ? d.gstin.toUpperCase() : null,
+          d.taxLabel ?? null,
+          d.taxRate ?? null,
+          d.taxInclusive ?? null,
+          d.bankName ?? null,
+          d.bankAccountNumber ?? null,
+          d.bankIfsc !== undefined ? d.bankIfsc.toUpperCase() : null,
+          d.currencySymbol ?? null,
+          d.countryCode ?? null,
+          d.upiId ?? null,
+          d.upiPayeeName ?? null,
+          d.billPrefix !== undefined ? d.billPrefix.toUpperCase() : null,
+          d.userPrefix !== undefined ? d.userPrefix.toUpperCase() : null,
+          d.invoiceTerms ?? null,
+          tenantId,
+        ]
+      );
+      return { ok: true, tenant: res.rows[0] };
+    });
+  } catch (err) {
+    const mapped = dbErrStatus(err);
+    return reply.code(mapped.code).send({ error: mapped.msg });
+  }
+});
+
+// ============================================================================
+// 5. CUSTOMERS & BILLING ACTIONS (Strict RLS + Permission Checks)
+// ============================================================================
+const termSchema = z.union([z.literal(1), z.literal(3), z.literal(6), z.literal(12)]);
+
+app.post('/v1/customers', { preHandler: requireTenantMember }, async (req, reply) => {
+  const body = z
+    .object({
+      userId: z.string().max(32).optional(),
+      name: z.string().min(1).max(120),
+      phone: z.string().max(24).default(''),
+      address: z.string().max(240).default(''),
+      areaId: z.string().uuid().optional().nullable(),
+      planId: z.string().uuid().optional().nullable(),
+      collectorId: z.string().uuid().optional().nullable(),
+      termMonths: termSchema.default(1),
+      monthlyAmount: z.number().min(0).max(1000000),
+      dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      status: z.enum(['paid', 'unpaid']).default('unpaid'),
+      paymentMode: z.enum(['online', 'offline']).optional(),
+      advanceBalance: z.number().min(0).max(1000000).default(0),
+      followUpDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+      followUpNote: z.string().max(240).optional().nullable(),
+      notes: z.string().max(400).optional().nullable(),
+    })
+    .safeParse(req.body);
+  if (!body.success) return reply.code(400).send({ error: 'Invalid customer data' });
+  const d = body.data;
+  const tenantId = req.auth!.tenant_id!;
+
+  try {
+    return await withScope(
+      { role: req.auth!.app_role, tenantId },
+      async (client) => {
+        const actor = await loadActiveActor(client, req.auth!);
+        if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+        if (!actorCan(actor, 'add_customer')) {
+          return reply.code(403).send({ error: 'No permission to add customers' });
+        }
+
+        const tNext = await client.query(
+          `UPDATE public.tenants SET next_user_number = next_user_number + 1 WHERE id = $1 RETURNING user_prefix, bill_prefix, next_user_number - 1 AS user_num`,
+          [tenantId]
+        );
+        const generatedUserId = (
+          d.userId?.trim() || `${tNext.rows[0].user_prefix}-${tNext.rows[0].user_num}`
+        ).toUpperCase();
+
+        const assignedCollectorId = actor.collector
+          ? actor.collector.id
+          : d.collectorId ?? null;
+        const today = todayISO();
+        const isPaid = d.status === 'paid';
+        const mode = isPaid ? d.paymentMode ?? 'offline' : null;
+        const validTill = isPaid ? addDaysISO(today, getTermDays(d.termMonths)) : null;
+
+        const cRes = await client.query(
+          `INSERT INTO public.customers (
+             tenant_id, user_id, name, phone, address, area_id, plan_id, collector_id,
+             term_months, monthly_amount, due_date, valid_till, status, payment_mode,
+             paid_date, paid_by_collector_id, advance_balance, follow_up_date,
+             follow_up_note, notes, created_at
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+           RETURNING *`,
+          [
+            tenantId,
+            generatedUserId,
+            d.name.trim(),
+            d.phone.trim(),
+            d.address.trim(),
+            d.areaId ?? null,
+            d.planId ?? null,
+            assignedCollectorId,
+            d.termMonths,
+            Math.round(d.monthlyAmount),
+            validTill ?? d.dueDate,
+            validTill,
+            d.status,
+            mode,
+            isPaid ? today : null,
+            isPaid ? assignedCollectorId : null,
+            Math.round(d.advanceBalance),
+            d.followUpDate ?? null,
+            d.followUpNote ?? null,
+            d.notes ?? null,
+            today,
+          ]
+        );
+        let customer = cRes.rows[0];
+        let bill: any = null;
+        let payment: any = null;
+
+        if (isPaid && mode) {
+          const [areaRes, planRes, colRes, bNumRes] = await Promise.all([
+            d.areaId ? client.query(`SELECT name FROM public.areas WHERE id = $1`, [d.areaId]) : null,
+            d.planId ? client.query(`SELECT name, speed_mbps, price FROM public.plans WHERE id = $1`, [d.planId]) : null,
+            assignedCollectorId ? client.query(`SELECT name FROM public.collectors WHERE id = $1`, [assignedCollectorId]) : null,
+            client.query(
+              `UPDATE public.tenants SET next_bill_number = next_bill_number + 1 WHERE id = $1 RETURNING bill_prefix, next_bill_number - 1 AS bill_num`,
+              [tenantId]
+            ),
+          ]);
+          const plan = planRes?.rows[0];
+          const base = plan ? Number(plan.price) * d.termMonths : Math.round(d.monthlyAmount);
+          const discount = Math.max(0, base - Math.round(d.monthlyAmount));
+          const tax = computeTaxForAmount(Math.round(d.monthlyAmount), actor.tenant);
+          const billNumber = `${bNumRes.rows[0].bill_prefix}-${bNumRes.rows[0].bill_num}`;
+
+          const bRes = await client.query(
+            `INSERT INTO public.bills (
+               tenant_id, bill_number, customer_id, customer_user_id, customer_name,
+               customer_phone, customer_address, area_name, plan_name, speed_mbps,
+               term_months, base_amount, discount_amount, tax_label, tax_rate,
+               tax_amount, tax_inclusive, amount, mode, collector_id, collector_name,
+               billing_cycle, valid_from, valid_till, issued_date, status
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,'paid')
+             RETURNING *`,
+            [
+              tenantId,
+              billNumber,
+              customer.id,
+              customer.user_id,
+              customer.name,
+              customer.phone,
+              customer.address,
+              areaRes?.rows[0]?.name || 'Zone',
+              plan?.name || 'Plan',
+              Number(plan?.speed_mbps || 100),
+              d.termMonths,
+              discount > 0 ? base : null,
+              discount > 0 ? discount : null,
+              tax.taxLabel,
+              tax.taxRate,
+              tax.taxAmount,
+              tax.taxInclusive,
+              tax.finalAmount,
+              mode,
+              assignedCollectorId,
+              colRes?.rows[0]?.name || actor.tenant.owner_name,
+              formatBillingCycle(),
+              today,
+              validTill,
+              today,
+            ]
+          );
+          bill = bRes.rows[0];
+          const pRes = await client.query(
+            `INSERT INTO public.payments (tenant_id, customer_id, collector_id, amount, mode, kind, bill_id, date)
+             VALUES ($1,$2,$3,$4,$5,'bill',$6,$7) RETURNING *`,
+            [tenantId, customer.id, assignedCollectorId, Math.round(d.monthlyAmount), mode, bill.id, today]
+          );
+          payment = pRes.rows[0];
+          const upd = await client.query(
+            `UPDATE public.customers SET latest_bill_id = $1 WHERE id = $2 RETURNING *`,
+            [bill.id, customer.id]
+          );
+          customer = upd.rows[0];
+
+          if (mode === 'offline' && assignedCollectorId) {
+            await client.query(
+              `UPDATE public.collectors SET unsettled_cash = unsettled_cash + $1 WHERE id = $2`,
+              [Math.round(d.monthlyAmount), assignedCollectorId]
+            );
+          }
+        }
+
+        await writeAudit(client, tenantId, req.auth, `Added subscriber ${customer.user_id}`);
+        return reply.code(201).send({ ok: true, customer, bill, payment });
+      }
+    );
+  } catch (err) {
+    const mapped = dbErrStatus(err);
+    return reply.code(mapped.code).send({ error: mapped.msg });
+  }
+});
+
+app.patch('/v1/customers/:id', { preHandler: requireTenantMember }, async (req, reply) => {
+  const { id } = req.params as { id: string };
+  if (!isValidUuid(id)) return reply.code(400).send({ error: 'Invalid customer ID' });
+
+  const body = z
+    .object({
+      userId: z.string().max(32).optional(),
+      name: z.string().min(1).max(120).optional(),
+      phone: z.string().max(24).optional(),
+      address: z.string().max(240).optional(),
+      areaId: z.string().uuid().optional().nullable(),
+      planId: z.string().uuid().optional().nullable(),
+      collectorId: z.string().uuid().optional().nullable(),
+      termMonths: termSchema.optional(),
+      monthlyAmount: z.number().min(0).max(1000000).optional(),
+      dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      followUpDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+      followUpNote: z.string().max(240).optional().nullable(),
+      notes: z.string().max(400).optional().nullable(),
+    })
+    .safeParse(req.body);
+  if (!body.success) return reply.code(400).send({ error: 'Invalid customer patch' });
+  const d = body.data;
+  const tenantId = req.auth!.tenant_id!;
+
+  try {
+    return await withScope({ role: req.auth!.app_role, tenantId }, async (client) => {
+      const actor = await loadActiveActor(client, req.auth!);
+      if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+      if (!actorCan(actor, 'edit_customer')) {
+        return reply.code(403).send({ error: 'No permission to edit customers' });
+      }
+      const existing = await client.query(`SELECT * FROM public.customers WHERE id = $1`, [id]);
+      if (!existing.rows[0]) return reply.code(404).send({ error: 'Customer not found' });
+      if (!collectorCanAccessCustomer(actor, existing.rows[0])) {
+        return reply.code(403).send({ error: 'Customer outside assigned zones' });
+      }
+
+      const res = await client.query(
+        `UPDATE public.customers SET
+           user_id = COALESCE($1, user_id),
+           name = COALESCE($2, name),
+           phone = COALESCE($3, phone),
+           address = COALESCE($4, address),
+           area_id = CASE WHEN $5::boolean THEN $6 ELSE area_id END,
+           plan_id = CASE WHEN $7::boolean THEN $8 ELSE plan_id END,
+           collector_id = CASE WHEN $9::boolean THEN $10 ELSE collector_id END,
+           term_months = COALESCE($11, term_months),
+           monthly_amount = COALESCE($12, monthly_amount),
+           due_date = COALESCE($13::date, due_date),
+           follow_up_date = CASE WHEN $14::boolean THEN $15::date ELSE follow_up_date END,
+           follow_up_note = CASE WHEN $16::boolean THEN $17 ELSE follow_up_note END,
+           notes = CASE WHEN $18::boolean THEN $19 ELSE notes END
+         WHERE id = $20
+         RETURNING *`,
+        [
+          d.userId ? d.userId.trim().toUpperCase() : null,
+          d.name ? d.name.trim() : null,
+          d.phone !== undefined ? d.phone.trim() : null,
+          d.address !== undefined ? d.address.trim() : null,
+          d.areaId !== undefined,
+          d.areaId ?? null,
+          d.planId !== undefined,
+          d.planId ?? null,
+          d.collectorId !== undefined && !actor.collector,
+          d.collectorId ?? null,
+          d.termMonths ?? null,
+          d.monthlyAmount !== undefined ? Math.round(d.monthlyAmount) : null,
+          d.dueDate ?? null,
+          d.followUpDate !== undefined,
+          d.followUpDate ?? null,
+          d.followUpNote !== undefined,
+          d.followUpNote ?? null,
+          d.notes !== undefined,
+          d.notes ?? null,
+          id,
+        ]
+      );
+      return { ok: true, customer: res.rows[0] };
+    });
+  } catch (err) {
+    const mapped = dbErrStatus(err);
+    return reply.code(mapped.code).send({ error: mapped.msg });
+  }
+});
+
+app.delete('/v1/customers/:id', { preHandler: requireTenantOwner }, async (req, reply) => {
+  const { id } = req.params as { id: string };
+  if (!isValidUuid(id)) return reply.code(400).send({ error: 'Invalid customer ID' });
+  const tenantId = req.auth!.tenant_id!;
+  return withScope({ role: 'admin', tenantId }, async (client) => {
+    const res = await client.query(
+      `DELETE FROM public.customers WHERE id = $1 RETURNING user_id`,
+      [id]
+    );
+    if (!res.rows[0]) return reply.code(404).send({ error: 'Customer not found' });
+    await writeAudit(client, tenantId, req.auth, `Deleted subscriber ${res.rows[0].user_id}`);
+    return { ok: true };
+  });
+});
+
+app.post('/v1/customers/:id/pay', { preHandler: requireTenantMember }, async (req, reply) => {
+  const { id } = req.params as { id: string };
+  if (!isValidUuid(id)) return reply.code(400).send({ error: 'Invalid customer ID' });
+
+  const body = z
+    .object({
+      mode: z.enum(['online', 'offline']),
+      amountOverride: z.number().positive().max(1000000).optional(),
+      termMonthsOverride: termSchema.optional(),
+    })
+    .safeParse(req.body);
+  if (!body.success) return reply.code(400).send({ error: 'Invalid payment payload' });
+  const { mode, amountOverride, termMonthsOverride } = body.data;
+  const tenantId = req.auth!.tenant_id!;
+
+  try {
+    return await withScope({ role: req.auth!.app_role, tenantId }, async (client) => {
+      const actor = await loadActiveActor(client, req.auth!);
+      if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+
+      const permKey = mode === 'offline' ? 'collect_offline' : 'collect_online';
+      if (!actorCan(actor, permKey)) {
+        return reply.code(403).send({
+          error: mode === 'offline' ? 'Offline collection disabled' : 'Online collection disabled',
+        });
+      }
+
+      const cRes = await client.query(`SELECT * FROM public.customers WHERE id = $1 FOR UPDATE`, [id]);
+      const target = cRes.rows[0];
+      if (!target) return reply.code(404).send({ error: 'Customer not found' });
+      if (!collectorCanAccessCustomer(actor, target)) {
+        return reply.code(403).send({ error: 'Customer outside assigned zones' });
+      }
+
+      const today = todayISO();
+      const collectorId = actor.collector?.id ?? target.collector_id ?? null;
+      const wasPaid = target.status === 'paid';
+      const prevMode = target.payment_mode;
+      const prevColId = target.paid_by_collector_id ?? target.collector_id;
+      const prevAmount = Number(target.monthly_amount);
+      const nextTerm = termMonthsOverride ?? Number(target.term_months || 1);
+      const nextAmount = amountOverride ? Math.round(amountOverride) : prevAmount;
+
+      const [areaRes, planRes, colRes] = await Promise.all([
+        target.area_id ? client.query(`SELECT name FROM public.areas WHERE id = $1`, [target.area_id]) : null,
+        target.plan_id ? client.query(`SELECT name, speed_mbps, price FROM public.plans WHERE id = $1`, [target.plan_id]) : null,
+        collectorId ? client.query(`SELECT name FROM public.collectors WHERE id = $1`, [collectorId]) : null,
+      ]);
+
+      const plan = planRes?.rows[0];
+      const base = plan ? Number(plan.price) * nextTerm : nextAmount;
+      const discount = Math.max(0, base - nextAmount);
+      const tax = computeTaxForAmount(nextAmount, actor.tenant);
+      const validFrom = wasPaid ? String(target.paid_date || today).slice(0, 10) : today;
+      const validTill = addDaysISO(validFrom, getTermDays(nextTerm));
+
+      let bill: any;
+      if (wasPaid && target.latest_bill_id) {
+        const bRes = await client.query(
+          `UPDATE public.bills SET
+             mode = $1, collector_id = $2, collector_name = $3,
+             term_months = $4, base_amount = $5, discount_amount = $6,
+             tax_label = $7, tax_rate = $8, tax_amount = $9, tax_inclusive = $10,
+             amount = $11, valid_from = $12, valid_till = $13
+           WHERE id = $14
+           RETURNING *`,
+          [
+            mode,
+            collectorId,
+            colRes?.rows[0]?.name || actor.tenant.owner_name,
+            nextTerm,
+            discount > 0 ? base : null,
+            discount > 0 ? discount : null,
+            tax.taxLabel,
+            tax.taxRate,
+            tax.taxAmount,
+            tax.taxInclusive,
+            tax.finalAmount,
+            validFrom,
+            validTill,
+            target.latest_bill_id,
+          ]
+        );
+        bill = bRes.rows[0];
+      }
+
+      if (!bill) {
+        const bNumRes = await client.query(
+          `UPDATE public.tenants SET next_bill_number = next_bill_number + 1 WHERE id = $1 RETURNING bill_prefix, next_bill_number - 1 AS bill_num`,
+          [tenantId]
+        );
+        const billNumber = `${bNumRes.rows[0].bill_prefix}-${bNumRes.rows[0].bill_num}`;
+        const bRes = await client.query(
+          `INSERT INTO public.bills (
+             tenant_id, bill_number, customer_id, customer_user_id, customer_name,
+             customer_phone, customer_address, area_name, plan_name, speed_mbps,
+             term_months, base_amount, discount_amount, tax_label, tax_rate,
+             tax_amount, tax_inclusive, amount, mode, collector_id, collector_name,
+             billing_cycle, valid_from, valid_till, issued_date, status
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,'paid')
+           RETURNING *`,
+          [
+            tenantId,
+            billNumber,
+            target.id,
+            target.user_id,
+            target.name,
+            target.phone,
+            target.address,
+            areaRes?.rows[0]?.name || 'Zone',
+            plan?.name || 'Plan',
+            Number(plan?.speed_mbps || 100),
+            nextTerm,
+            discount > 0 ? base : null,
+            discount > 0 ? discount : null,
+            tax.taxLabel,
+            tax.taxRate,
+            tax.taxAmount,
+            tax.taxInclusive,
+            tax.finalAmount,
+            mode,
+            collectorId,
+            colRes?.rows[0]?.name || actor.tenant.owner_name,
+            formatBillingCycle(),
+            validFrom,
+            validTill,
+            today,
+          ]
+        );
+        bill = bRes.rows[0];
+      }
+
+      const updCust = await client.query(
+        `UPDATE public.customers SET
+           status = 'paid', payment_mode = $1, paid_date = $2,
+           paid_by_collector_id = $3, latest_bill_id = $4,
+           term_months = $5, monthly_amount = $6, valid_till = $7, due_date = $7
+         WHERE id = $8 RETURNING *`,
+        [mode, today, collectorId, bill.id, nextTerm, nextAmount, validTill, id]
+      );
+
+      let payment: any;
+      if (wasPaid) {
+        const latestPay = await client.query(
+          `SELECT id FROM public.payments WHERE customer_id = $1 AND kind = 'bill' ORDER BY timestamp DESC LIMIT 1`,
+          [id]
+        );
+        if (latestPay.rows[0]) {
+          const pUpd = await client.query(
+            `UPDATE public.payments SET amount = $1, mode = $2, collector_id = $3, bill_id = $4, date = $5, timestamp = now()
+             WHERE id = $6 RETURNING *`,
+            [nextAmount, mode, collectorId, bill.id, today, latestPay.rows[0].id]
+          );
+          payment = pUpd.rows[0];
+        }
+      }
+      if (!payment) {
+        const pIns = await client.query(
+          `INSERT INTO public.payments (tenant_id, customer_id, collector_id, amount, mode, kind, bill_id, date)
+           VALUES ($1,$2,$3,$4,$5,'bill',$6,$7) RETURNING *`,
+          [tenantId, id, collectorId, nextAmount, mode, bill.id, today]
+        );
+        payment = pIns.rows[0];
+      }
+
+      // Adjust collector unsettled cash atomically
+      if (wasPaid && prevMode === 'offline' && prevColId) {
+        await client.query(
+          `UPDATE public.collectors SET unsettled_cash = GREATEST(0, unsettled_cash - $1) WHERE id = $2`,
+          [prevAmount, prevColId]
+        );
+      }
+      if (mode === 'offline' && collectorId) {
+        await client.query(
+          `UPDATE public.collectors SET unsettled_cash = unsettled_cash + $1 WHERE id = $2`,
+          [nextAmount, collectorId]
+        );
+      }
+
+      await writeAudit(
+        client,
+        tenantId,
+        req.auth,
+        `Marked ${target.user_id} paid (${mode}, ${bill.bill_number})`
+      );
+      return { ok: true, customer: updCust.rows[0], bill, payment };
+    });
+  } catch (err) {
+    const mapped = dbErrStatus(err);
+    return reply.code(mapped.code).send({ error: mapped.msg });
+  }
+});
+
+app.post('/v1/customers/:id/unpay', { preHandler: requireTenantMember }, async (req, reply) => {
+  const { id } = req.params as { id: string };
+  if (!isValidUuid(id)) return reply.code(400).send({ error: 'Invalid customer ID' });
+  const tenantId = req.auth!.tenant_id!;
+
+  return withScope({ role: req.auth!.app_role, tenantId }, async (client) => {
+    const actor = await loadActiveActor(client, req.auth!);
+    if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+    if (!actorCan(actor, 'undo_payment')) {
+      return reply.code(403).send({ error: 'No permission to revert payments' });
+    }
+
+    const cRes = await client.query(`SELECT * FROM public.customers WHERE id = $1 FOR UPDATE`, [id]);
+    const prev = cRes.rows[0];
+    if (!prev) return reply.code(404).send({ error: 'Customer not found' });
+    if (!collectorCanAccessCustomer(actor, prev)) {
+      return reply.code(403).send({ error: 'Customer outside assigned zones' });
+    }
+    if (prev.status === 'unpaid') return { ok: true, customer: prev };
+
+    const upd = await client.query(
+      `UPDATE public.customers SET
+         status = 'unpaid', payment_mode = NULL, paid_date = NULL,
+         paid_by_collector_id = NULL, latest_bill_id = NULL, valid_till = NULL
+       WHERE id = $1 RETURNING *`,
+      [id]
+    );
+    if (prev.latest_bill_id) {
+      await client.query(`UPDATE public.bills SET status = 'void' WHERE id = $1`, [
+        prev.latest_bill_id,
+      ]);
+    }
+    if (prev.payment_mode === 'offline') {
+      const colId = prev.paid_by_collector_id ?? prev.collector_id;
+      if (colId) {
+        await client.query(
+          `UPDATE public.collectors SET unsettled_cash = GREATEST(0, unsettled_cash - $1) WHERE id = $2`,
+          [Number(prev.monthly_amount), colId]
+        );
+      }
+    }
+    await client.query(
+      `DELETE FROM public.payments WHERE id = (
+         SELECT id FROM public.payments WHERE customer_id = $1 AND kind = 'bill' ORDER BY timestamp DESC LIMIT 1
+       )`,
+      [id]
+    );
+    await writeAudit(client, tenantId, req.auth, `Reverted payment for ${prev.user_id}`);
+    return { ok: true, customer: upd.rows[0] };
+  });
+});
+
+app.post('/v1/customers/:id/advance', { preHandler: requireTenantMember }, async (req, reply) => {
+  const { id } = req.params as { id: string };
+  if (!isValidUuid(id)) return reply.code(400).send({ error: 'Invalid customer ID' });
+  const body = z
+    .object({
+      amount: z.number().positive().max(1000000),
+      mode: z.enum(['online', 'offline']),
+      note: z.string().max(240).optional(),
+    })
+    .safeParse(req.body);
+  if (!body.success) return reply.code(400).send({ error: 'Invalid advance amount' });
+  const tenantId = req.auth!.tenant_id!;
+
+  return withScope({ role: req.auth!.app_role, tenantId }, async (client) => {
+    const actor = await loadActiveActor(client, req.auth!);
+    if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+    if (!actorCan(actor, 'record_advance')) {
+      return reply.code(403).send({ error: 'Advance collection disabled' });
+    }
+    const cRes = await client.query(`SELECT * FROM public.customers WHERE id = $1 FOR UPDATE`, [id]);
+    const target = cRes.rows[0];
+    if (!target) return reply.code(404).send({ error: 'Customer not found' });
+    if (!collectorCanAccessCustomer(actor, target)) {
+      return reply.code(403).send({ error: 'Customer outside assigned zones' });
+    }
+
+    const amt = Math.round(body.data.amount);
+    const collectorId = actor.collector?.id ?? target.collector_id ?? null;
+    const upd = await client.query(
+      `UPDATE public.customers SET advance_balance = advance_balance + $1 WHERE id = $2 RETURNING *`,
+      [amt, id]
+    );
+    const pRes = await client.query(
+      `INSERT INTO public.payments (tenant_id, customer_id, collector_id, amount, mode, kind, date, note)
+       VALUES ($1,$2,$3,$4,$5,'advance',$6,$7) RETURNING *`,
+      [tenantId, id, collectorId, amt, body.data.mode, todayISO(), body.data.note ?? null]
+    );
+    if (body.data.mode === 'offline' && collectorId) {
+      await client.query(
+        `UPDATE public.collectors SET unsettled_cash = unsettled_cash + $1 WHERE id = $2`,
+        [amt, collectorId]
+      );
+    }
+    return { ok: true, customer: upd.rows[0], payment: pRes.rows[0] };
+  });
+});
+
+app.post('/v1/customers/:id/follow-up', { preHandler: requireTenantMember }, async (req, reply) => {
+  const { id } = req.params as { id: string };
+  if (!isValidUuid(id)) return reply.code(400).send({ error: 'Invalid customer ID' });
+  const body = z
+    .object({
+      followUpDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+      followUpNote: z.string().max(240).optional().nullable(),
+    })
+    .safeParse(req.body);
+  if (!body.success) return reply.code(400).send({ error: 'Invalid follow-up' });
+  const tenantId = req.auth!.tenant_id!;
+
+  return withScope({ role: req.auth!.app_role, tenantId }, async (client) => {
+    const actor = await loadActiveActor(client, req.auth!);
+    if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+    if (!actorCan(actor, 'manage_followups')) {
+      return reply.code(403).send({ error: 'Follow-up permission disabled' });
+    }
+    const existing = await client.query(`SELECT collector_id, area_id FROM public.customers WHERE id = $1`, [id]);
+    if (!existing.rows[0]) return reply.code(404).send({ error: 'Customer not found' });
+    if (!collectorCanAccessCustomer(actor, existing.rows[0])) {
+      return reply.code(403).send({ error: 'Customer outside assigned zones' });
+    }
+    const upd = await client.query(
+      `UPDATE public.customers SET follow_up_date = $1::date, follow_up_note = $2 WHERE id = $3 RETURNING *`,
+      [body.data.followUpDate ?? null, body.data.followUpNote ?? null, id]
+    );
+    return { ok: true, customer: upd.rows[0] };
+  });
+});
+
+app.post('/v1/customers/:id/mark-reminder', { preHandler: requireTenantMember }, async (req, reply) => {
+  const { id } = req.params as { id: string };
+  if (!isValidUuid(id)) return reply.code(400).send({ error: 'Invalid customer ID' });
+  const body = z.object({ includeQr: z.boolean().default(false) }).safeParse(req.body);
+  const includeQr = body.success ? body.data.includeQr : false;
+  const tenantId = req.auth!.tenant_id!;
+
+  return withScope({ role: req.auth!.app_role, tenantId }, async (client) => {
+    const actor = await loadActiveActor(client, req.auth!);
+    if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+    if (!actorCan(actor, 'manage_followups')) {
+      return reply.code(403).send({ error: 'Follow-up permission disabled' });
+    }
+    const upd = await client.query(
+      `UPDATE public.customers SET
+         last_reminder_sent_at = now(),
+         last_qr_sent_at = CASE WHEN $1 THEN now() ELSE last_qr_sent_at END
+       WHERE id = $2 RETURNING id, last_reminder_sent_at, last_qr_sent_at`,
+      [includeQr, id]
+    );
+    if (!upd.rows[0]) return reply.code(404).send({ error: 'Customer not found' });
+    return { ok: true, customer: upd.rows[0] };
+  });
+});
+
+app.post('/v1/bills/:id/mark-sent', { preHandler: requireTenantMember }, async (req, reply) => {
+  const { id } = req.params as { id: string };
+  if (!isValidUuid(id)) return reply.code(400).send({ error: 'Invalid bill ID' });
+  const tenantId = req.auth!.tenant_id!;
+  return withScope({ role: req.auth!.app_role, tenantId }, async (client) => {
+    const upd = await client.query(
+      `UPDATE public.bills SET whatsapp_sent_at = now() WHERE id = $1 RETURNING id, whatsapp_sent_at`,
+      [id]
+    );
+    if (!upd.rows[0]) return reply.code(404).send({ error: 'Bill not found' });
+    return { ok: true, bill: upd.rows[0] };
+  });
+});
+
+// ============================================================================
+// 6. COLLECTORS, PLANS & AREAS (ISP Owner Only)
+// ============================================================================
+app.post('/v1/collectors', { preHandler: requireTenantOwner }, async (req, reply) => {
+  const body = z
+    .object({
+      name: z.string().min(1).max(100),
+      phone: z.string().min(8).max(20),
+      areaIds: z.array(z.string().uuid()).default([]),
+      permissions: z.record(z.boolean()).optional(),
+    })
+    .safeParse(req.body);
+  if (!body.success) return reply.code(400).send({ error: 'Invalid collector details' });
+  const phone10 = normalizePhone10(body.data.phone);
+  if (phone10.length !== 10) return reply.code(400).send({ error: 'Enter a valid 10-digit mobile number' });
+  const tenantId = req.auth!.tenant_id!;
+
+  try {
+    return await withScope({ role: 'admin', tenantId }, async (client) => {
+      const cntRes = await client.query(`SELECT COUNT(*)::int AS cnt FROM public.collectors`);
+      const code = `CL-${String(Number(cntRes.rows[0].cnt) + 1).padStart(2, '0')}`;
+      const perms = { ...DEFAULT_COLLECTOR_PERMISSIONS, ...(body.data.permissions || {}) };
+      const res = await client.query(
+        `INSERT INTO public.collectors (tenant_id, name, phone, code, area_ids, permissions)
+         VALUES ($1,$2,$3,$4,$5::uuid[],$6::jsonb) RETURNING *`,
+        [tenantId, body.data.name.trim(), phone10, code, body.data.areaIds, JSON.stringify(perms)]
+      );
+      await writeAudit(client, tenantId, req.auth, `Added collector ${body.data.name.trim()} (${code})`);
+      return reply.code(201).send({ ok: true, collector: res.rows[0] });
+    });
+  } catch (err) {
+    const mapped = dbErrStatus(err);
+    return reply.code(mapped.code).send({ error: mapped.msg });
+  }
+});
+
+app.patch('/v1/collectors/:id', { preHandler: requireTenantOwner }, async (req, reply) => {
+  const { id } = req.params as { id: string };
+  if (!isValidUuid(id)) return reply.code(400).send({ error: 'Invalid collector ID' });
+  const body = z
+    .object({
+      name: z.string().min(1).max(100).optional(),
+      phone: z.string().min(8).max(20).optional(),
+      areaIds: z.array(z.string().uuid()).optional(),
+      active: z.boolean().optional(),
+      permissions: z.record(z.boolean()).optional(),
+    })
+    .safeParse(req.body);
+  if (!body.success) return reply.code(400).send({ error: 'Invalid collector update' });
+  const d = body.data;
+  const tenantId = req.auth!.tenant_id!;
+
+  try {
+    return await withScope({ role: 'admin', tenantId }, async (client) => {
+      const res = await client.query(
+        `UPDATE public.collectors SET
+           name = COALESCE($1, name),
+           phone = COALESCE($2, phone),
+           area_ids = COALESCE($3::uuid[], area_ids),
+           active = COALESCE($4, active),
+           permissions = COALESCE($5::jsonb, permissions)
+         WHERE id = $6 RETURNING *`,
+        [
+          d.name ? d.name.trim() : null,
+          d.phone ? normalizePhone10(d.phone) : null,
+          d.areaIds ?? null,
+          d.active ?? null,
+          d.permissions ? JSON.stringify(d.permissions) : null,
+          id,
+        ]
+      );
+      if (!res.rows[0]) return reply.code(404).send({ error: 'Collector not found' });
+      return { ok: true, collector: res.rows[0] };
+    });
+  } catch (err) {
+    const mapped = dbErrStatus(err);
+    return reply.code(mapped.code).send({ error: mapped.msg });
+  }
+});
+
+app.post('/v1/collectors/:id/settle', { preHandler: requireTenantOwner }, async (req, reply) => {
+  const { id } = req.params as { id: string };
+  if (!isValidUuid(id)) return reply.code(400).send({ error: 'Invalid collector ID' });
+  const body = z
+    .object({
+      amount: z.number().positive().max(10000000),
+      note: z.string().max(240).optional(),
+    })
+    .safeParse(req.body);
+  if (!body.success) return reply.code(400).send({ error: 'Invalid settlement amount' });
+  const amt = Math.round(body.data.amount);
+  const tenantId = req.auth!.tenant_id!;
+
+  return withScope({ role: 'admin', tenantId }, async (client) => {
+    const cRes = await client.query(
+      `UPDATE public.collectors
+       SET unsettled_cash = GREATEST(0, unsettled_cash - $1), last_settled_date = current_date
+       WHERE id = $2 RETURNING *`,
+      [amt, id]
+    );
+    if (!cRes.rows[0]) return reply.code(404).send({ error: 'Collector not found' });
+    const sRes = await client.query(
+      `INSERT INTO public.settlements (tenant_id, collector_id, amount, date, note)
+       VALUES ($1,$2,$3,current_date,$4) RETURNING *`,
+      [tenantId, id, amt, body.data.note ?? null]
+    );
+    await writeAudit(client, tenantId, req.auth, `Settled ₹${amt} from ${cRes.rows[0].name}`);
+    return { ok: true, collector: cRes.rows[0], settlement: sRes.rows[0] };
+  });
+});
+
+app.post('/v1/plans', { preHandler: requireTenantOwner }, async (req, reply) => {
+  const body = z
+    .object({
+      name: z.string().min(1).max(80),
+      speedMbps: z.number().int().positive().max(100000),
+      price: z.number().min(0).max(1000000),
+      cycleDays: z.number().int().positive().max(730).default(30),
+    })
+    .safeParse(req.body);
+  if (!body.success) return reply.code(400).send({ error: 'Invalid plan details' });
+  const tenantId = req.auth!.tenant_id!;
+  return withScope({ role: 'admin', tenantId }, async (client) => {
+    const res = await client.query(
+      `INSERT INTO public.plans (tenant_id, name, speed_mbps, price, cycle_days)
+       VALUES ($1,$2,$3,$4,$5) RETURNING *`,
+      [tenantId, body.data.name.trim(), body.data.speedMbps, Math.round(body.data.price), body.data.cycleDays]
+    );
+    return reply.code(201).send({ ok: true, plan: res.rows[0] });
+  });
+});
+
+app.patch('/v1/plans/:id', { preHandler: requireTenantOwner }, async (req, reply) => {
+  const { id } = req.params as { id: string };
+  if (!isValidUuid(id)) return reply.code(400).send({ error: 'Invalid plan ID' });
+  const body = z
+    .object({
+      name: z.string().min(1).max(80).optional(),
+      speedMbps: z.number().int().positive().max(100000).optional(),
+      price: z.number().min(0).max(1000000).optional(),
+      cycleDays: z.number().int().positive().max(730).optional(),
+    })
+    .safeParse(req.body);
+  if (!body.success) return reply.code(400).send({ error: 'Invalid plan patch' });
+  const tenantId = req.auth!.tenant_id!;
+  return withScope({ role: 'admin', tenantId }, async (client) => {
+    const res = await client.query(
+      `UPDATE public.plans SET
+         name = COALESCE($1, name),
+         speed_mbps = COALESCE($2, speed_mbps),
+         price = COALESCE($3, price),
+         cycle_days = COALESCE($4, cycle_days)
+       WHERE id = $5 RETURNING *`,
+      [
+        body.data.name ?? null,
+        body.data.speedMbps ?? null,
+        body.data.price !== undefined ? Math.round(body.data.price) : null,
+        body.data.cycleDays ?? null,
+        id,
+      ]
+    );
+    if (!res.rows[0]) return reply.code(404).send({ error: 'Plan not found' });
+    return { ok: true, plan: res.rows[0] };
+  });
+});
+
+app.delete('/v1/plans/:id', { preHandler: requireTenantOwner }, async (req, reply) => {
+  const { id } = req.params as { id: string };
+  if (!isValidUuid(id)) return reply.code(400).send({ error: 'Invalid plan ID' });
+  const tenantId = req.auth!.tenant_id!;
+  return withScope({ role: 'admin', tenantId }, async (client) => {
+    const inUse = await client.query(
+      `SELECT 1 FROM public.customers WHERE plan_id = $1 LIMIT 1`,
+      [id]
+    );
+    if (inUse.rows[0]) {
+      return reply.code(409).send({ error: 'Plan is assigned to active customers' });
+    }
+    await client.query(`DELETE FROM public.plans WHERE id = $1`, [id]);
+    return { ok: true };
+  });
+});
+
+app.post('/v1/areas', { preHandler: requireTenantOwner }, async (req, reply) => {
+  const body = z
+    .object({
+      name: z.string().min(1).max(80),
+      code: z.string().min(1).max(6),
+    })
+    .safeParse(req.body);
+  if (!body.success) return reply.code(400).send({ error: 'Invalid zone details' });
+  const tenantId = req.auth!.tenant_id!;
+  return withScope({ role: 'admin', tenantId }, async (client) => {
+    const res = await client.query(
+      `INSERT INTO public.areas (tenant_id, name, code) VALUES ($1,$2,$3) RETURNING *`,
+      [tenantId, body.data.name.trim(), body.data.code.trim().toUpperCase().slice(0, 4)]
+    );
+    return reply.code(201).send({ ok: true, area: res.rows[0] });
+  });
+});
+
+app.delete('/v1/areas/:id', { preHandler: requireTenantOwner }, async (req, reply) => {
+  const { id } = req.params as { id: string };
+  if (!isValidUuid(id)) return reply.code(400).send({ error: 'Invalid zone ID' });
+  const tenantId = req.auth!.tenant_id!;
+  return withScope({ role: 'admin', tenantId }, async (client) => {
+    const inUse = await client.query(
+      `SELECT 1 FROM public.customers WHERE area_id = $1 LIMIT 1`,
+      [id]
+    );
+    if (inUse.rows[0]) {
+      return reply.code(409).send({ error: 'Zone has assigned customers' });
+    }
+    await client.query(`DELETE FROM public.areas WHERE id = $1`, [id]);
+    return { ok: true };
+  });
+});
+
+// ============================================================================
+// 7. SUPER ADMIN (Strictly ISP Owners Management)
+// ============================================================================
+app.get('/v1/admin/tenants', { preHandler: requireSuperAdmin }, async () => {
+  return withScope({ role: 'superadmin' }, async (client) => {
+    const [tenants, logs] = await Promise.all([
+      client.query(`
+        SELECT t.*,
+               m.mandate_id, m.provider, m.status AS mandate_status, m.upi_handle,
+               m.trial_ends_at, m.next_debit_date, m.auto_debit_enabled,
+               (SELECT COUNT(*)::int FROM public.customers c WHERE c.tenant_id = t.id) AS customer_count,
+               (SELECT COUNT(*)::int FROM public.bills b WHERE b.tenant_id = t.id) AS bill_count
+        FROM public.tenants t
+        LEFT JOIN public.mandates m ON m.tenant_id = t.id
+        ORDER BY t.created_at DESC
+      `),
+      client.query(`SELECT * FROM public.audit_logs ORDER BY created_at DESC LIMIT 60`),
+    ]);
+    return { tenants: tenants.rows, auditLogs: logs.rows };
+  });
+});
+
+app.get('/v1/admin/tenants/:id/workspace', { preHandler: requireSuperAdmin }, async (req, reply) => {
+  const { id } = req.params as { id: string };
+  if (!isValidUuid(id)) return reply.code(400).send({ error: 'Invalid tenant ID' });
+  return withScope({ role: 'superadmin' }, async (client) => {
+    const tRes = await client.query(`SELECT * FROM public.tenants WHERE id = $1`, [id]);
+    if (!tRes.rows[0]) return reply.code(404).send({ error: 'Tenant not found' });
+    const [mandate, areas, plans, collectors, customers, bills, payments, settlements] =
+      await Promise.all([
+        client.query(`SELECT * FROM public.mandates WHERE tenant_id = $1`, [id]),
+        client.query(`SELECT * FROM public.areas WHERE tenant_id = $1 ORDER BY created_at ASC`, [id]),
+        client.query(`SELECT * FROM public.plans WHERE tenant_id = $1 ORDER BY price ASC`, [id]),
+        client.query(`SELECT * FROM public.collectors WHERE tenant_id = $1 ORDER BY created_at ASC`, [id]),
+        client.query(`SELECT * FROM public.customers WHERE tenant_id = $1 ORDER BY created_at DESC`, [id]),
+        client.query(`SELECT * FROM public.bills WHERE tenant_id = $1 ORDER BY issued_at DESC LIMIT 300`, [id]),
+        client.query(`SELECT * FROM public.payments WHERE tenant_id = $1 ORDER BY timestamp DESC LIMIT 300`, [id]),
+        client.query(`SELECT * FROM public.settlements WHERE tenant_id = $1 ORDER BY timestamp DESC LIMIT 100`, [id]),
+      ]);
+    await writeAudit(client, id, req.auth, `Super admin opened support view`);
+    return {
+      tenant: tRes.rows[0],
+      mandate: mandate.rows[0] || null,
+      areas: areas.rows,
+      plans: plans.rows,
+      collectors: collectors.rows,
+      customers: customers.rows,
+      bills: bills.rows,
+      payments: payments.rows,
+      settlements: settlements.rows,
+    };
+  });
+});
+
+app.patch('/v1/admin/tenants/:id', { preHandler: requireSuperAdmin }, async (req, reply) => {
+  const { id } = req.params as { id: string };
+  if (!isValidUuid(id)) return reply.code(400).send({ error: 'Invalid tenant ID' });
+  const body = z
+    .object({
+      status: z.enum(['trial', 'active', 'past_due', 'suspended']).optional(),
+      renewalDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      adminNotes: z.string().max(500).optional(),
+    })
+    .safeParse(req.body);
+  if (!body.success) return reply.code(400).send({ error: 'Invalid update' });
+
+  const updated = await withScope({ role: 'superadmin' }, async (client) => {
+    const res = await client.query(
+      `UPDATE public.tenants
+       SET status = COALESCE($1, status),
+           renewal_date = COALESCE($2::date, renewal_date),
+           admin_notes = COALESCE($3, admin_notes),
+           updated_at = now()
+       WHERE id = $4
+       RETURNING *`,
+      [body.data.status ?? null, body.data.renewalDate ?? null, body.data.adminNotes ?? null, id]
+    );
+    if (res.rows[0]) {
+      await writeAudit(
+        client,
+        id,
+        req.auth,
+        `Super admin updated tenant (${body.data.status ?? 'metadata'})`
+      );
+    }
+    return res.rows[0];
+  });
+  if (!updated) return reply.code(404).send({ error: 'Tenant not found' });
+  return { ok: true, tenant: updated };
+});
+
+app.delete('/v1/admin/tenants/:id', { preHandler: requireSuperAdmin }, async (req, reply) => {
+  const { id } = req.params as { id: string };
+  if (!isValidUuid(id)) return reply.code(400).send({ error: 'Invalid tenant ID' });
+  return withScope({ role: 'superadmin' }, async (client) => {
+    const res = await client.query(
+      `DELETE FROM public.tenants WHERE id = $1 RETURNING business_name`,
+      [id]
+    );
+    if (!res.rows[0]) return reply.code(404).send({ error: 'Tenant not found' });
+    await writeAudit(client, null, req.auth, `Deleted ISP workspace "${res.rows[0].business_name}"`);
+    return { ok: true };
+  });
+});
+
+// ============================================================================
+// 8. RAZORPAY WEBHOOK (Inactive while PAYMENTS_ENABLED=false)
+// ============================================================================
+app.post('/v1/webhooks/razorpay', async (req, reply) => {
+  if (!config.paymentsEnabled || !config.razorpayWebhookSecret) {
+    return reply.code(503).send({ error: 'Payment gateway is disabled' });
+  }
+  const signature = req.headers['x-razorpay-signature'] as string | undefined;
+  if (!req.rawBody || !verifyRazorpaySignature(req.rawBody, signature)) {
+    return reply.code(401).send({ error: 'Invalid webhook signature' });
+  }
+
+  const event = req.body as {
+    event?: string;
+    payload?: { subscription?: { entity?: { id?: string } } };
+  };
+  const subId = event?.payload?.subscription?.entity?.id;
+  if (!subId || !event.event) return reply.send({ ok: true, ignored: true });
+
+  await withScope({ role: 'system' }, async (client) => {
+    const mRes = await client.query(
+      `SELECT tenant_id FROM public.mandates WHERE mandate_id = $1`,
+      [subId]
+    );
+    const tenantId = mRes.rows[0]?.tenant_id as string | undefined;
+    if (!tenantId) return;
+
+    if (event.event === 'subscription.authenticated') {
+      await client.query(
+        `UPDATE public.mandates SET status = 'trial_active', auth_paid_at = now(), updated_at = now() WHERE mandate_id = $1`,
+        [subId]
+      );
+      await client.query(
+        `UPDATE public.tenants SET status = 'trial', updated_at = now() WHERE id = $1`,
+        [tenantId]
+      );
+    } else if (event.event === 'subscription.charged') {
+      await client.query(
+        `UPDATE public.mandates SET status = 'active', last_debit_at = now(), last_debit_amount = $2, next_debit_date = current_date + 30, updated_at = now() WHERE mandate_id = $1`,
+        [subId, config.standardMonthlyPrice]
+      );
+      await client.query(
+        `UPDATE public.tenants SET status = 'active', renewal_date = current_date + 30, updated_at = now() WHERE id = $1`,
+        [tenantId]
+      );
+    } else if (event.event === 'subscription.pending' || event.event === 'payment.failed') {
+      await client.query(
+        `UPDATE public.mandates SET status = 'past_due', updated_at = now() WHERE mandate_id = $1`,
+        [subId]
+      );
+      await client.query(
+        `UPDATE public.tenants SET status = 'past_due', updated_at = now() WHERE id = $1`,
+        [tenantId]
+      );
+    } else if (event.event === 'subscription.halted' || event.event === 'subscription.cancelled') {
+      await client.query(
+        `UPDATE public.mandates SET status = 'cancelled', auto_debit_enabled = false, updated_at = now() WHERE mandate_id = $1`,
+        [subId]
+      );
+      await client.query(
+        `UPDATE public.tenants SET status = 'suspended', updated_at = now() WHERE id = $1`,
+        [tenantId]
+      );
+    }
+
+    await writeAudit(client, tenantId, undefined, `Webhook event: ${event.event} (${subId})`, 'Razorpay Webhook', 'system');
+  });
+
+  return reply.send({ ok: true });
+});
+
+// Startup safety check: confirm DB is connected as a non-superuser NOBYPASSRLS role
+const roleInfo = await verifyNonSuperuserRole();
+if (roleInfo.isSuper || roleInfo.bypassRls) {
+  const msg = `CRITICAL SECURITY ERROR: Connected to PostgreSQL as privileged role "${roleInfo.role}" (superuser=${roleInfo.isSuper}, bypassrls=${roleInfo.bypassRls}). RLS would be bypassed! Connect as api_user instead.`;
+  if (config.env === 'production') {
+    app.log.fatal(msg);
+    process.exit(1);
+  } else {
+    app.log.warn(msg);
+  }
+} else {
+  app.log.info(`RLS security check passed — connected as restricted role "${roleInfo.role}"`);
+}
+
+// Graceful shutdown
+const shutdown = async (signal: string) => {
+  app.log.info(`Received ${signal}, shutting down…`);
+  await app.close();
+  await pool.end();
+  process.exit(0);
+};
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+
+await app.listen({ port: config.port, host: config.host });

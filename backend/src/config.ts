@@ -1,0 +1,64 @@
+function required(name: string, fallback?: string): string {
+  const value = process.env[name]?.trim() || fallback;
+  if (!value) {
+    throw new Error(`Missing required environment variable: ${name}`);
+  }
+  return value;
+}
+
+export const config = {
+  env: process.env.NODE_ENV || 'production',
+  port: Number(process.env.PORT || 4000),
+  host: process.env.HOST || '0.0.0.0',
+
+  // Internal Docker Postgres URL (non-superuser NOBYPASSRLS role only!)
+  databaseUrl: required(
+    'DATABASE_URL',
+    process.env.NODE_ENV === 'production'
+      ? undefined
+      : 'postgres://api_user:dev_password@localhost:5432/isp_crm'
+  ),
+
+  // Secrets (must be strong random values in production .env)
+  jwtSecret: required(
+    'JWT_SECRET',
+    process.env.NODE_ENV === 'production' ? undefined : 'dev-only-jwt-secret-change-me'
+  ),
+  jwtExpiresIn: process.env.JWT_EXPIRES_IN || '24h',
+  otpHmacSecret: required(
+    'OTP_HMAC_SECRET',
+    process.env.NODE_ENV === 'production' ? undefined : 'dev-only-otp-secret-change-me'
+  ),
+
+  // Platform Owner (Super Admin) — OTP-only via this phone
+  superAdminPhone: (process.env.SUPER_ADMIN_PHONE || '8810541185')
+    .replace(/[^\d]/g, '')
+    .slice(-10),
+  platformName: process.env.PLATFORM_NAME || 'Next 19',
+
+  // Allowed CORS origins (comma-separated)
+  corsOrigins: (process.env.CORS_ORIGINS || 'https://crm-api.namankumar.dev')
+    .split(',')
+    .map((s: string) => s.trim())
+    .filter(Boolean),
+
+  // Payment gateway disabled right now — every ISP receives full active access
+  paymentsEnabled: process.env.PAYMENTS_ENABLED === 'true',
+
+  // OTP Delivery (MSG91) — leave OTP_SANDBOX_MODE=false in live production
+  otpSandboxMode: process.env.OTP_SANDBOX_MODE === 'true',
+  smsProvider: process.env.SMS_PROVIDER || 'none', // 'msg91' | 'none'
+  msg91AuthKey: process.env.MSG91_AUTH_KEY || '',
+  msg91TemplateId: process.env.MSG91_TEMPLATE_ID || '',
+
+  // Razorpay Subscriptions (optional, inactive while PAYMENTS_ENABLED=false)
+  razorpayKeyId: process.env.RAZORPAY_KEY_ID || '',
+  razorpayKeySecret: process.env.RAZORPAY_KEY_SECRET || '',
+  razorpayPlanId: process.env.RAZORPAY_PLAN_ID || '',
+  razorpayWebhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET || '',
+
+  // Standard single plan pricing (used once paymentsEnabled is turned on)
+  standardMonthlyPrice: 2500,
+  trialDays: 7,
+  mandateAuthAmount: 1,
+};
