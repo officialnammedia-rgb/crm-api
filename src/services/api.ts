@@ -85,26 +85,38 @@ export const api = {
       uptimeSeconds: number;
     }>('/health', { auth: false }),
 
-  // Auth
-  requestOtp: (phone: string, purpose: 'login' | 'register') =>
-    apiRequest<{
+  // Auth (Email OTP primary via Resend, phone fallback supported)
+  requestOtp: (identifier: string, purpose: 'login' | 'register') => {
+    const trimmed = identifier.trim();
+    const body = trimmed.includes('@')
+      ? { email: trimmed.toLowerCase(), purpose }
+      : { phone: trimmed, purpose };
+    return apiRequest<{
       ok: boolean;
+      channel?: 'email' | 'sms';
+      maskedTarget?: string;
       cooldownSeconds?: number;
       rolePreview?: string;
       sandboxOtp?: string;
     }>('/v1/auth/otp/request', {
       method: 'POST',
       auth: false,
-      body: { phone, purpose },
-    }),
+      body,
+    });
+  },
 
-  verifyOtp: (phone: string, code: string) =>
-    apiRequest<{
+  verifyOtp: (identifier: string, code: string) => {
+    const trimmed = identifier.trim();
+    const body = trimmed.includes('@')
+      ? { email: trimmed.toLowerCase(), code }
+      : { phone: trimmed, code };
+    return apiRequest<{
       ok: boolean;
       token: string;
       session: {
         authenticated: boolean;
         phone: string;
+        email?: string;
         role: 'superadmin' | 'admin' | 'collector';
         tenantId?: string;
         collectorId?: string;
@@ -113,8 +125,9 @@ export const api = {
     }>('/v1/auth/otp/verify', {
       method: 'POST',
       auth: false,
-      body: { phone, code },
-    }),
+      body,
+    });
+  },
 
   registerIsp: (payload: Record<string, unknown>) =>
     apiRequest<{

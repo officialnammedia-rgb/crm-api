@@ -21,6 +21,7 @@ import { derivePrefix } from '../utils/format';
 
 export const DEFAULT_SUPER_ADMIN: SuperAdminConfig = {
   phone: '8810541185',
+  email: 'ceo.namxdigtal@gmail.com',
   platformName: 'Next 19',
 };
 

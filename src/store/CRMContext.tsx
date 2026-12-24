@@ -109,6 +109,7 @@ export interface RegisterTenantInput {
   brandColor: string;
   ownerName: string;
   ownerPhone: string;
+  ownerEmail?: string;
   supportPhone?: string;
   supportEmail?: string;
   website?: string;
@@ -150,6 +151,7 @@ export interface CustomerInput {
 export interface CollectorInput {
   name: string;
   phone: string;
+  email?: string;
   areaIds: string[];
   permissions?: CollectorPermissions;
 }
@@ -621,34 +623,25 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
     [superAdmin.phone, tenants]
   );
 
-  // 1. Request OTP for Sign In (rate-limited, CSPRNG, 5-min expiry)
+  // 1. Request OTP for Sign In (Email OTP via Resend primary, phone fallback)
   const requestLoginOtp = useCallback(
-    async (rawPhone: string) => {
-      const digits = normalizePhoneDigits(rawPhone);
-      if (digits.length !== 10) {
-        return { ok: false, error: 'Enter a valid 10-digit mobile number.' };
-      }
-      const lockedUntil = lockoutMapRef.current.get(digits) ?? 0;
-      if (lockedUntil > Date.now()) {
-        const secs = Math.ceil((lockedUntil - Date.now()) / 1000);
-        return {
-          ok: false,
-          error: `Too many failed attempts. Try again in ${secs}s.`,
-        };
-      }
-      const existing = otpChallengesRef.current.get(digits);
-      if (existing && existing.resendAvailableAt > Date.now()) {
-        const wait = Math.ceil((existing.resendAvailableAt - Date.now()) / 1000);
-        return {
-          ok: false,
-          error: `Please wait ${wait}s before requesting another OTP.`,
-          cooldownSeconds: wait,
-        };
+    async (rawIdentifier: string) => {
+      const trimmed = rawIdentifier.trim();
+      const isEmail = trimmed.includes('@');
+      if (isEmail) {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmed.toLowerCase())) {
+          return { ok: false, error: 'Enter a valid email address.' };
+        }
+      } else {
+        const digits = normalizePhoneDigits(trimmed);
+        if (digits.length !== 10) {
+          return { ok: false, error: 'Enter a valid email address.' };
+        }
       }
 
       if (API_CONFIG.isConfigured) {
         try {
-          const remote = await api.requestOtp(digits, 'login');
+          const remote = await api.requestOtp(trimmed, 'login');
           hapticLight();
           return {
             ok: true,
@@ -661,26 +654,25 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
         }
       }
 
-      const match = resolveAccountByPhone(digits);
+      const digits = isEmail ? '' : normalizePhoneDigits(trimmed);
+      const lockedUntil = lockoutMapRef.current.get(trimmed.toLowerCase()) ?? 0;
+      if (lockedUntil > Date.now()) {
+        const secs = Math.ceil((lockedUntil - Date.now()) / 1000);
+        return {
+          ok: false,
+          error: `Too many failed attempts. Try again in ${secs}s.`,
+        };
+      }
+      const match = digits ? resolveAccountByPhone(digits) : null;
       if (!match) {
         return {
           ok: false,
-          error: 'No account found for this number. Register your ISP first.',
+          error: 'No account found. Register your ISP first.',
         };
       }
-      if (match.role !== 'superadmin' && match.tenant.status === 'suspended') {
-        return {
-          ok: false,
-          error: 'This ISP workspace is suspended. Contact support.',
-        };
-      }
-      if (match.role === 'collector' && !match.collector.active) {
-        return { ok: false, error: 'This collector account is disabled.' };
-      }
-
       const code = await generateSecureOtp();
-      otpChallengesRef.current.set(digits, {
-        phoneDigits: digits,
+      otpChallengesRef.current.set(trimmed.toLowerCase(), {
+        phoneDigits: trimmed.toLowerCase(),
         code,
         expiresAt: Date.now() + OTP_TTL_MS,
         resendAvailableAt: Date.now() + OTP_RESEND_COOLDOWN_MS,
@@ -690,7 +682,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
       hapticLight();
       return {
         ok: true,
-        sandboxOtp: code, // Only shown in local sandbox mode; production sends via SMS Edge Function
+        sandboxOtp: code,
         cooldownSeconds: 30,
         rolePreview: match.label,
       };
@@ -700,22 +692,21 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
 
   // 2. Verify OTP & Create Encrypted Session
   const verifyLoginOtp = useCallback(
-    async (rawPhone: string, rawCode: string) => {
-      const digits = normalizePhoneDigits(rawPhone);
+    async (rawIdentifier: string, rawCode: string) => {
+      const trimmed = rawIdentifier.trim();
+      const key = trimmed.includes('@')
+        ? trimmed.toLowerCase()
+        : normalizePhoneDigits(trimmed);
       const code = rawCode.trim();
-      const lockedUntil = lockoutMapRef.current.get(digits) ?? 0;
-      if (lockedUntil > Date.now()) {
-        const secs = Math.ceil((lockedUntil - Date.now()) / 1000);
-        return { ok: false, error: `Locked for ${secs}s due to failed attempts.` };
-      }
       if (API_CONFIG.isConfigured) {
         try {
-          const remote = await api.verifyOtp(digits, code);
+          const remote = await api.verifyOtp(key, code);
           await secureSetItem(SECURE_JWT_KEY, remote.token);
           const nextSession: AuthSession = {
             authenticated: true,
             sessionToken: remote.token,
             phone: remote.session.phone,
+            email: remote.session.email,
             role: remote.session.role,
             tenantId: remote.session.tenantId,
             collectorId: remote.session.collectorId,
@@ -737,6 +728,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
           return { ok: false, error: err?.message || 'Invalid OTP.' };
         }
       }
+
+      const digits = key;
 
       const challenge = otpChallengesRef.current.get(digits);
       if (!challenge || challenge.purpose !== 'login') {
@@ -813,16 +806,24 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
     [appendAudit, resolveAccountByPhone, securityPrefs.sessionTimeoutMinutes]
   );
 
-  // 3. Request OTP for New ISP Registration
+  // 3. Request OTP for New ISP Registration (Email OTP via Resend)
   const requestRegistrationOtp = useCallback(
-    async (rawPhone: string) => {
-      const digits = normalizePhoneDigits(rawPhone);
-      if (digits.length !== 10) {
-        return { ok: false, error: 'Enter a valid 10-digit owner mobile number.' };
+    async (rawIdentifier: string) => {
+      const trimmed = rawIdentifier.trim();
+      const isEmail = trimmed.includes('@');
+      if (isEmail) {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmed.toLowerCase())) {
+          return { ok: false, error: 'Enter a valid owner email address.' };
+        }
+      } else {
+        const digits = normalizePhoneDigits(trimmed);
+        if (digits.length !== 10) {
+          return { ok: false, error: 'Enter a valid owner email address.' };
+        }
       }
       if (API_CONFIG.isConfigured) {
         try {
-          const remote = await api.requestOtp(digits, 'register');
+          const remote = await api.requestOtp(trimmed, 'register');
           hapticLight();
           return {
             ok: true,
@@ -834,15 +835,16 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
         }
       }
 
-      if (resolveAccountByPhone(digits)) {
+      const key = isEmail ? trimmed.toLowerCase() : normalizePhoneDigits(trimmed);
+      if (!isEmail && resolveAccountByPhone(key)) {
         return {
           ok: false,
           error: 'This phone is already registered. Please sign in with OTP.',
         };
       }
       const code = await generateSecureOtp();
-      otpChallengesRef.current.set(digits, {
-        phoneDigits: digits,
+      otpChallengesRef.current.set(key, {
+        phoneDigits: key,
         code,
         expiresAt: Date.now() + OTP_TTL_MS,
         resendAvailableAt: Date.now() + OTP_RESEND_COOLDOWN_MS,
@@ -855,7 +857,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
     [resolveAccountByPhone]
   );
 
-  // 4. Verify OTP + Authorize ₹1 UPI Autopay Mandate -> Start 7-day Trial -> ₹2,500/mo Auto-Debit
+  // 4. Verify Email OTP -> Immediately Activate Full Standard Plan Workspace
   const completeRegistrationWithMandate = useCallback(
     async (
       input: RegisterTenantInput,
@@ -863,10 +865,12 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
       mandateUpiHandle: string
     ) => {
       const digits = normalizePhoneDigits(input.ownerPhone);
+      const emailNorm = input.ownerEmail?.trim().toLowerCase() || '';
       if (API_CONFIG.isConfigured) {
         try {
           const remote = await api.registerIsp({
             ...input,
+            ownerEmail: emailNorm || undefined,
             ownerPhone: digits,
             mandateUpiHandle: mandateUpiHandle?.trim() || undefined,
             otpCode: otpCode.trim(),
@@ -878,6 +882,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
             sessionToken: remote.token,
             tenantId: remote.tenantId,
             phone: digits,
+            email: emailNorm || undefined,
             role: 'admin',
             signedInAt: new Date().toISOString(),
             expiresAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
@@ -1966,6 +1971,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
         tenantId: activeTenant.id,
         name: input.name.trim(),
         phone: input.phone.trim(),
+        email: input.email?.trim().toLowerCase() || undefined,
         code,
         areaIds: input.areaIds,
         active: true,
@@ -1980,6 +1986,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
           .createCollector({
             name: newCol.name,
             phone: newCol.phone,
+            email: newCol.email || undefined,
             areaIds: newCol.areaIds,
             permissions: newCol.permissions,
           })

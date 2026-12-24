@@ -54,6 +54,7 @@ create table if not exists public.tenants (
   brand_color text not null default '#1E3A5F',
   owner_name text not null,
   owner_phone text not null unique,
+  owner_email text not null default '',
   support_phone text not null default '',
   support_email text not null default '',
   website text not null default '',
@@ -158,6 +159,7 @@ create table if not exists public.collectors (
   tenant_id uuid not null references public.tenants(id) on delete cascade,
   name text not null,
   phone text not null,
+  email text not null default '',
   code text not null,
   area_ids uuid[] not null default '{}',
   permissions jsonb not null default '{}'::jsonb,
@@ -171,6 +173,15 @@ create table if not exists public.collectors (
 );
 create index if not exists idx_collectors_tenant on public.collectors (tenant_id);
 create index if not exists idx_collectors_phone on public.collectors (phone);
+create unique index if not exists idx_tenants_owner_email_unique
+  on public.tenants (lower(owner_email))
+  where owner_email <> '';
+create unique index if not exists idx_collectors_tenant_email_unique
+  on public.collectors (tenant_id, lower(email))
+  where email <> '';
+create index if not exists idx_collectors_email_lookup
+  on public.collectors (lower(email))
+  where email <> '';
 
 -- 8. Subscribers / Customers (composite tenant-safe foreign keys!)
 create table if not exists public.customers (

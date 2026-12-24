@@ -95,6 +95,7 @@ export const AddCollectorModal: React.FC<{
   const { areas, addCollector } = useCRM();
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
   const [selectedAreas, setSelectedAreas] = useState<string[]>([]);
 
   const toggleArea = (id: string) => {
@@ -108,10 +109,12 @@ export const AddCollectorModal: React.FC<{
     addCollector({
       name,
       phone,
+      email: email.trim() || undefined,
       areaIds: selectedAreas,
     });
     setName('');
     setPhone('');
+    setEmail('');
     setSelectedAreas([]);
     onClose();
   };
@@ -151,6 +154,19 @@ export const AddCollectorModal: React.FC<{
           onChangeText={setPhone}
           keyboardType="phone-pad"
           placeholder="+91 98450 00000"
+          placeholderTextColor={colors.textMuted}
+          style={styles.input}
+        />
+      </View>
+      <View style={styles.field}>
+        <Text style={styles.label}>Email (for collector OTP login)</Text>
+        <TextInput
+          value={email}
+          onChangeText={setEmail}
+          autoCapitalize="none"
+          autoCorrect={false}
+          keyboardType="email-address"
+          placeholder="collector@yourisp.com"
           placeholderTextColor={colors.textMuted}
           style={styles.input}
         />

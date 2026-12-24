@@ -45,13 +45,14 @@ export const LoginScreen: React.FC = () => {
   const [cooldown, setCooldown] = useState(0);
   const [showSandboxList, setShowSandboxList] = useState(false);
 
-  // Registration 3-step wizard state
+  // Registration 2-step wizard state
   const [regStep, setRegStep] = useState<RegStep>(1);
   const [businessName, setBusinessName] = useState('');
   const [tagline, setTagline] = useState('');
   const [logoUri, setLogoUri] = useState<string | undefined>(undefined);
   const [brandColor, setBrandColor] = useState<string>(BRAND_SWATCHES[2].hex);
   const [ownerName, setOwnerName] = useState('');
+  const [ownerEmail, setOwnerEmail] = useState('');
   const [ownerPhone, setOwnerPhone] = useState('');
   const [city, setCity] = useState('');
   const [address, setAddress] = useState('');
@@ -112,11 +113,19 @@ export const LoginScreen: React.FC = () => {
       setError('Enter the owner name.');
       return;
     }
+    if (!ownerEmail.trim() || !ownerEmail.includes('@')) {
+      setError('Enter a valid owner email for OTP verification.');
+      return;
+    }
+    if (ownerPhone.replace(/[^\d]/g, '').length < 10) {
+      setError('Enter a valid 10-digit mobile number (for WhatsApp bills).');
+      return;
+    }
     setBusy(true);
-    const res = await requestRegistrationOtp(ownerPhone);
+    const res = await requestRegistrationOtp(ownerEmail.trim());
     setBusy(false);
     if (!res.ok) {
-      setError(res.error ?? 'Could not send OTP.');
+      setError(res.error ?? 'Could not send OTP email.');
       return;
     }
     setRegSandboxOtp(res.sandboxOtp ?? null);
@@ -128,7 +137,7 @@ export const LoginScreen: React.FC = () => {
   const handleCompleteRegistration = async () => {
     setError('');
     if (regOtpCode.trim().length !== 6) {
-      setError('Enter the 6-digit OTP.');
+      setError('Enter the 6-digit OTP sent to your email.');
       return;
     }
     setBusy(true);
@@ -139,6 +148,7 @@ export const LoginScreen: React.FC = () => {
         logoUri,
         brandColor,
         ownerName,
+        ownerEmail: ownerEmail.trim().toLowerCase(),
         ownerPhone,
         supportPhone: ownerPhone,
         city,
@@ -207,10 +217,9 @@ export const LoginScreen: React.FC = () => {
             <>
               <View style={styles.card}>
                 <View style={styles.field}>
-                  <Text style={styles.label}>Registered mobile number</Text>
+                  <Text style={styles.label}>Registered email address</Text>
                   <View style={styles.inputWrap}>
-                    <Text style={[styles.ccPrefix, typography.tabular]}>+91</Text>
-                    <View style={styles.vDivider} />
+                    <Feather name="mail" size={15} color={colors.textMuted} />
                     <TextInput
                       value={loginPhone}
                       onChangeText={(t) => {
@@ -222,10 +231,12 @@ export const LoginScreen: React.FC = () => {
                         }
                         if (error) setError('');
                       }}
-                      keyboardType="phone-pad"
-                      placeholder="98450 19190"
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      keyboardType="email-address"
+                      placeholder="you@yourdomain.com"
                       placeholderTextColor={colors.textMuted}
-                      style={[styles.input, typography.tabular]}
+                      style={styles.input}
                       editable={!busy}
                     />
                   </View>
@@ -235,14 +246,14 @@ export const LoginScreen: React.FC = () => {
                   <>
                     {loginRolePreview ? (
                       <Text style={styles.roleHint}>
-                        Sending OTP to {loginRolePreview}
+                        Verification code sent to {loginRolePreview}
                       </Text>
                     ) : null}
 
                     {loginSandboxOtp ? (
                       <View style={styles.sandboxOtpBox}>
                         <Text style={styles.sandboxOtpLabel}>
-                          Sandbox OTP (production delivers via SMS):
+                          Sandbox OTP (Resend email not active yet):
                         </Text>
                         <Text style={[styles.sandboxOtpCode, typography.tabular]}>
                           {loginSandboxOtp}
@@ -499,7 +510,21 @@ export const LoginScreen: React.FC = () => {
                   </View>
 
                   <View style={styles.field}>
-                    <Text style={styles.label}>Owner mobile (for OTP login) *</Text>
+                    <Text style={styles.label}>Owner email (for OTP login) *</Text>
+                    <TextInput
+                      value={ownerEmail}
+                      onChangeText={setOwnerEmail}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      keyboardType="email-address"
+                      placeholder="owner@yourisp.com"
+                      placeholderTextColor={colors.textMuted}
+                      style={styles.plainInput}
+                    />
+                  </View>
+
+                  <View style={styles.field}>
+                    <Text style={styles.label}>Owner mobile (WhatsApp & support) *</Text>
                     <TextInput
                       value={ownerPhone}
                       onChangeText={setOwnerPhone}
@@ -560,7 +585,7 @@ export const LoginScreen: React.FC = () => {
                     style={[styles.submitBtn, { backgroundColor: brandColor }]}
                   >
                     <Text style={[styles.submitText, { color: '#FFFFFF' }]}>
-                      Continue · Verify Phone
+                      Continue · Verify Email
                     </Text>
                     <Feather name="arrow-right" size={15} color="#FFFFFF" />
                   </TouchableOpacity>
@@ -569,16 +594,16 @@ export const LoginScreen: React.FC = () => {
 
               {regStep === 2 ? (
                 <>
-                  <Text style={styles.stepTitle}>Verify owner phone</Text>
+                  <Text style={styles.stepTitle}>Check your email</Text>
                   <Text style={styles.stepDesc}>
-                    Enter the 6-digit OTP sent to +91 {ownerPhone}. Your full ISP
+                    Enter the 6-digit OTP sent to {ownerEmail}. Your full ISP
                     workspace activates immediately — no payment setup required right now.
                   </Text>
 
                   {regSandboxOtp ? (
                     <View style={styles.sandboxOtpBox}>
                       <Text style={styles.sandboxOtpLabel}>
-                        Sandbox OTP (SMS delivery activates once MSG91 is linked):
+                        Sandbox OTP (Resend email not active yet):
                       </Text>
                       <Text style={[styles.sandboxOtpCode, typography.tabular]}>
                         {regSandboxOtp}

@@ -30,7 +30,10 @@ export const config = {
     process.env.NODE_ENV === 'production' ? undefined : 'dev-only-otp-secret-change-me'
   ),
 
-  // Platform Owner (Super Admin) — OTP-only via this phone
+  // Platform Owner (Super Admin) — Email OTP (primary) or phone fallback
+  superAdminEmail: (process.env.SUPER_ADMIN_EMAIL || 'ceo.namxdigtal@gmail.com')
+    .trim()
+    .toLowerCase(),
   superAdminPhone: (process.env.SUPER_ADMIN_PHONE || '8810541185')
     .replace(/[^\d]/g, '')
     .slice(-10),
@@ -45,8 +48,13 @@ export const config = {
   // Payment gateway disabled right now — every ISP receives full active access
   paymentsEnabled: process.env.PAYMENTS_ENABLED === 'true',
 
-  // OTP Delivery (MSG91) — leave OTP_SANDBOX_MODE=false in live production
+  // OTP Delivery (Resend Email OTP recommended — free 100/day, 3,000/mo!)
   otpSandboxMode: process.env.OTP_SANDBOX_MODE === 'true',
+  otpChannel: (process.env.OTP_CHANNEL || 'email') as 'email' | 'sms',
+  resendApiKey: process.env.RESEND_API_KEY || '',
+  resendFromEmail: process.env.RESEND_FROM_EMAIL || 'Next 19 <otp@namankumar.dev>',
+
+  // Optional SMS OTP (MSG91) if ever switching later
   smsProvider: process.env.SMS_PROVIDER || 'none', // 'msg91' | 'none'
   msg91AuthKey: process.env.MSG91_AUTH_KEY || '',
   msg91TemplateId: process.env.MSG91_TEMPLATE_ID || '',

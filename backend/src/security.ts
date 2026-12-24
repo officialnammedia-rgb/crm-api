@@ -5,6 +5,7 @@ import { config } from './config.js';
 export interface AuthTokenPayload {
   sub: string;
   phone: string;
+  email?: string;
   app_role: 'superadmin' | 'admin' | 'collector';
   tenant_id?: string;
   collector_id?: string;
@@ -16,7 +17,24 @@ export function normalizePhone10(raw: string): string {
   return digits;
 }
 
+export function normalizeEmail(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+export function isValidEmail(raw: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(normalizeEmail(raw));
+}
+
+export function maskEmail(email: string): string {
+  const norm = normalizeEmail(email);
+  const [user, domain] = norm.split('@');
+  if (!user || !domain) return '•••@•••';
+  if (user.length <= 2) return `${user[0]}•••@${domain}`;
+  return `${user.slice(0, 2)}•••${user.slice(-1)}@${domain}`;
+}
+
 export function maskPhone(phone: string): string {
+  if (phone.includes('@')) return maskEmail(phone);
   const d = normalizePhone10(phone);
   if (d.length < 4) return '••••';
   return `+91 ••••• •${d.slice(-3)}`;
@@ -27,10 +45,10 @@ export function generateOtp6(): string {
   return String(num).padStart(6, '0');
 }
 
-export function hashOtp(phone: string, purpose: string, code: string): string {
+export function hashOtp(identifier: string, purpose: string, code: string): string {
   return crypto
     .createHmac('sha256', config.otpHmacSecret)
-    .update(`${phone}:${purpose}:${code}`)
+    .update(`${identifier.trim().toLowerCase()}:${purpose}:${code}`)
     .digest('hex');
 }
 
@@ -81,6 +99,75 @@ export function derivePrefix(name: string, fallback = 'ISP'): string {
     .toUpperCase();
 }
 
+export async function dispatchEmailOtp(
+  toEmail: string,
+  code: string,
+  purpose: 'login' | 'register'
+): Promise<{ delivered: boolean; provider: string; error?: string }> {
+  if (!config.resendApiKey) {
+    return { delivered: false, provider: 'resend', error: 'RESEND_API_KEY not set' };
+  }
+
+  const subject =
+    purpose === 'register'
+      ? `${code} — Verify your ${config.platformName} ISP account`
+      : `${code} — Your ${config.platformName} sign-in code`;
+
+  const actionText =
+    purpose === 'register'
+      ? 'Use this verification code to finish setting up your ISP billing workspace.'
+      : 'Use this one-time code to sign in to your workspace.';
+
+  const html = `<!doctype html>
+<html>
+  <body style="margin:0;padding:32px 16px;background:#09090b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#f4f4f5;">
+    <div style="max-width:440px;margin:0 auto;background:#121215;border:1px solid #27272a;border-radius:16px;padding:28px;">
+      <p style="margin:0 0 6px;font-size:11px;letter-spacing:1.2px;text-transform:uppercase;color:#a1a1aa;font-weight:600;">${config.platformName} Security</p>
+      <h1 style="margin:0 0 12px;font-size:20px;font-weight:700;color:#ffffff;">Verification Code</h1>
+      <p style="margin:0 0 22px;font-size:14px;line-height:1.5;color:#a1a1aa;">${actionText}</p>
+      <div style="background:#09090b;border:1px solid #3f3f46;border-radius:12px;padding:18px;text-align:center;margin-bottom:20px;">
+        <span style="font-size:32px;font-weight:700;letter-spacing:8px;color:#ffffff;font-variant-numeric:tabular-nums;">${code}</span>
+      </div>
+      <p style="margin:0;font-size:12px;line-height:1.5;color:#71717a;">
+        This code expires in <strong>5 minutes</strong>. If you did not request it, you can safely ignore this email — never share this code with anyone.
+      </p>
+    </div>
+  </body>
+</html>`;
+
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${config.resendApiKey}`,
+      },
+      body: JSON.stringify({
+        from: config.resendFromEmail,
+        to: [normalizeEmail(toEmail)],
+        subject,
+        html,
+        text: `${config.platformName} verification code: ${code}\n\n${actionText}\nExpires in 5 minutes. Never share this code.`,
+      }),
+    });
+    if (res.ok) {
+      return { delivered: true, provider: 'resend' };
+    }
+    const errText = await res.text().catch(() => '');
+    return {
+      delivered: false,
+      provider: 'resend',
+      error: `Resend HTTP ${res.status}${errText ? `: ${errText.slice(0, 140)}` : ''}`,
+    };
+  } catch (err: any) {
+    return {
+      delivered: false,
+      provider: 'resend',
+      error: err?.message || 'Network error calling Resend',
+    };
+  }
+}
+
 export async function dispatchSmsOtp(
   phone10: string,
   code: string
@@ -104,6 +191,5 @@ export async function dispatchSmsOtp(
       return { delivered: false, provider: 'msg91' };
     }
   }
-  // Sandbox mode fallback (never enable in live production!)
   return { delivered: false, provider: 'sandbox' };
 }

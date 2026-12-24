@@ -15,10 +15,14 @@ import {
 import {
   AuthTokenPayload,
   derivePrefix,
+  dispatchEmailOtp,
   dispatchSmsOtp,
   generateOtp6,
   hashOtp,
+  isValidEmail,
+  maskEmail,
   maskPhone,
+  normalizeEmail,
   normalizePhone10,
   safeEqualHex,
   signJwt,
@@ -341,25 +345,89 @@ app.get('/health', async (_req, reply) => {
     service: 'isp-crm-api',
     db: dbOk ? 'connected' : 'unreachable',
     rlsEnforced,
+    otpChannel: config.otpChannel,
+    emailOtpConfigured: Boolean(config.resendApiKey),
     paymentsEnabled: config.paymentsEnabled,
     uptimeSeconds: Math.round(process.uptime()),
     timestamp: new Date().toISOString(),
   });
 });
 
-// Helper: find account by EXACT normalized 10-digit phone
-async function findAccountByPhone(phone10: string) {
+// Helper: find account by EXACT normalized email (primary) or 10-digit phone
+async function findAccountByIdentifier(identifier: string) {
+  const isEmail = identifier.includes('@');
+  if (isEmail) {
+    const email = normalizeEmail(identifier);
+    if (email === config.superAdminEmail) {
+      return {
+        role: 'superadmin' as const,
+        sub: 'superadmin',
+        email,
+        phone: config.superAdminPhone,
+        label: `${config.platformName} Super Admin`,
+      };
+    }
+
+    return withScope({ role: 'system' }, async (client) => {
+      const tenantRes = await client.query(
+        `SELECT id, business_name, status, owner_phone, owner_email
+         FROM public.tenants
+         WHERE lower(owner_email) = $1
+         LIMIT 1`,
+        [email]
+      );
+      if (tenantRes.rows[0]) {
+        return {
+          role: 'admin' as const,
+          sub: tenantRes.rows[0].id as string,
+          tenantId: tenantRes.rows[0].id as string,
+          tenantStatus: tenantRes.rows[0].status as string,
+          email,
+          phone: normalizePhone10(String(tenantRes.rows[0].owner_phone || '')),
+          label: `${tenantRes.rows[0].business_name} (Owner)`,
+        };
+      }
+
+      const colRes = await client.query(
+        `SELECT c.id, c.tenant_id, c.name, c.active, c.phone, c.email,
+                t.business_name, t.status AS tenant_status
+         FROM public.collectors c
+         JOIN public.tenants t ON t.id = c.tenant_id
+         WHERE lower(c.email) = $1
+         LIMIT 1`,
+        [email]
+      );
+      if (colRes.rows[0]) {
+        return {
+          role: 'collector' as const,
+          sub: colRes.rows[0].id as string,
+          tenantId: colRes.rows[0].tenant_id as string,
+          collectorId: colRes.rows[0].id as string,
+          collectorActive: Boolean(colRes.rows[0].active),
+          tenantStatus: colRes.rows[0].tenant_status as string,
+          email,
+          phone: normalizePhone10(String(colRes.rows[0].phone || '')),
+          label: `${colRes.rows[0].name} (${colRes.rows[0].business_name})`,
+        };
+      }
+      return null;
+    });
+  }
+
+  const phone10 = normalizePhone10(identifier);
   if (phone10 === config.superAdminPhone) {
     return {
       role: 'superadmin' as const,
       sub: 'superadmin',
+      email: config.superAdminEmail,
+      phone: phone10,
       label: `${config.platformName} Super Admin`,
     };
   }
 
   return withScope({ role: 'system' }, async (client) => {
     const tenantRes = await client.query(
-      `SELECT id, business_name, status
+      `SELECT id, business_name, status, owner_phone, owner_email
        FROM public.tenants
        WHERE right(regexp_replace(owner_phone, '[^0-9]', '', 'g'), 10) = $1
        LIMIT 1`,
@@ -371,12 +439,15 @@ async function findAccountByPhone(phone10: string) {
         sub: tenantRes.rows[0].id as string,
         tenantId: tenantRes.rows[0].id as string,
         tenantStatus: tenantRes.rows[0].status as string,
+        email: String(tenantRes.rows[0].owner_email || ''),
+        phone: phone10,
         label: `${tenantRes.rows[0].business_name} (Owner)`,
       };
     }
 
     const colRes = await client.query(
-      `SELECT c.id, c.tenant_id, c.name, c.active, t.business_name, t.status AS tenant_status
+      `SELECT c.id, c.tenant_id, c.name, c.active, c.phone, c.email,
+              t.business_name, t.status AS tenant_status
        FROM public.collectors c
        JOIN public.tenants t ON t.id = c.tenant_id
        WHERE right(regexp_replace(c.phone, '[^0-9]', '', 'g'), 10) = $1
@@ -391,6 +462,8 @@ async function findAccountByPhone(phone10: string) {
         collectorId: colRes.rows[0].id as string,
         collectorActive: Boolean(colRes.rows[0].active),
         tenantStatus: colRes.rows[0].tenant_status as string,
+        email: String(colRes.rows[0].email || ''),
+        phone: phone10,
         label: `${colRes.rows[0].name} (${colRes.rows[0].business_name})`,
       };
     }
@@ -399,7 +472,7 @@ async function findAccountByPhone(phone10: string) {
 }
 
 // ============================================================================
-// 2. OTP-ONLY AUTHENTICATION & FREE-ACCESS REGISTRATION
+// 2. OTP-ONLY AUTHENTICATION (Resend Email OTP primary + Free-Access Signup)
 // ============================================================================
 app.post(
   '/v1/auth/otp/request',
@@ -407,23 +480,37 @@ app.post(
   async (req, reply) => {
     const body = z
       .object({
-        phone: z.string().min(8).max(20),
+        email: z.string().max(160).optional(),
+        phone: z.string().max(24).optional(),
         purpose: z.enum(['login', 'register']).default('login'),
       })
       .safeParse(req.body);
     if (!body.success) {
-      return reply.code(400).send({ error: 'Invalid phone number or purpose' });
+      return reply.code(400).send({ error: 'Invalid request payload' });
     }
 
-    const phone10 = normalizePhone10(body.data.phone);
-    if (phone10.length !== 10) {
-      return reply.code(400).send({ error: 'Enter a valid 10-digit mobile number' });
+    const rawEmail = body.data.email?.trim() || '';
+    const rawPhone = body.data.phone?.trim() || '';
+    const useEmail = rawEmail.length > 0;
+
+    let identifier = '';
+    if (useEmail) {
+      if (!isValidEmail(rawEmail)) {
+        return reply.code(400).send({ error: 'Enter a valid email address' });
+      }
+      identifier = normalizeEmail(rawEmail);
+    } else {
+      const phone10 = normalizePhone10(rawPhone);
+      if (phone10.length !== 10) {
+        return reply.code(400).send({ error: 'Enter a valid email address or 10-digit mobile number' });
+      }
+      identifier = phone10;
     }
 
     const state = await withScope({ role: 'system' }, async (client) => {
       const lockRes = await client.query(
         `SELECT locked_until FROM public.otp_lockouts WHERE phone = $1`,
-        [phone10]
+        [identifier]
       );
       if (
         lockRes.rows[0] &&
@@ -439,7 +526,7 @@ app.post(
         `SELECT resend_available_at FROM public.otp_challenges
          WHERE phone = $1 AND purpose = $2 AND consumed_at IS NULL
          ORDER BY created_at DESC LIMIT 1`,
-        [phone10, body.data.purpose]
+        [identifier, body.data.purpose]
       );
       if (
         recent.rows[0] &&
@@ -464,12 +551,14 @@ app.post(
       });
     }
 
-    const account = await findAccountByPhone(phone10);
+    const account = await findAccountByIdentifier(identifier);
     if (body.data.purpose === 'login') {
       if (!account) {
-        return reply
-          .code(404)
-          .send({ error: 'No account found for this mobile number.' });
+        return reply.code(404).send({
+          error: useEmail
+            ? 'No account found for this email address.'
+            : 'No account found for this mobile number.',
+        });
       }
       if (account.role !== 'superadmin' && account.tenantStatus === 'suspended') {
         return reply
@@ -480,13 +569,15 @@ app.post(
         return reply.code(403).send({ error: 'Collector account is disabled.' });
       }
     } else if (account) {
-      return reply
-        .code(409)
-        .send({ error: 'This phone is already registered. Sign in with OTP.' });
+      return reply.code(409).send({
+        error: useEmail
+          ? 'This email is already registered. Sign in with OTP.'
+          : 'This phone is already registered. Sign in with OTP.',
+      });
     }
 
     const code = generateOtp6();
-    const otpHash = hashOtp(phone10, body.data.purpose, code);
+    const otpHash = hashOtp(identifier, body.data.purpose, code);
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
     const resendAt = new Date(Date.now() + 30 * 1000);
 
@@ -494,23 +585,42 @@ app.post(
       await client.query(
         `INSERT INTO public.otp_challenges (phone, purpose, otp_hash, expires_at, resend_available_at)
          VALUES ($1, $2, $3, $4, $5)`,
-        [phone10, body.data.purpose, otpHash, expiresAt, resendAt]
+        [identifier, body.data.purpose, otpHash, expiresAt, resendAt]
       );
-      // Opportunistically prune old OTP records
       await client.query(
         `DELETE FROM public.otp_challenges WHERE expires_at < now() - interval '1 day'`
       );
     });
 
-    const sms = await dispatchSmsOtp(phone10, code);
+    if (useEmail) {
+      const emailRes = await dispatchEmailOtp(identifier, code, body.data.purpose);
+      if (!emailRes.delivered && !config.otpSandboxMode) {
+        req.log.error({ provider: 'resend', detail: emailRes.error }, 'Email OTP delivery failed');
+        return reply.code(503).send({
+          error: 'Could not send verification email right now. Check Resend config.',
+        });
+      }
+      return reply.send({
+        ok: true,
+        channel: 'email',
+        maskedTarget: maskEmail(identifier),
+        cooldownSeconds: 30,
+        rolePreview: account?.label,
+        ...(config.otpSandboxMode && !emailRes.delivered ? { sandboxOtp: code } : {}),
+      });
+    }
+
+    const sms = await dispatchSmsOtp(identifier, code);
     if (!sms.delivered && !config.otpSandboxMode) {
       return reply.code(503).send({
-        error: 'SMS OTP delivery is not configured on the server.',
+        error: 'SMS OTP is not configured. Sign in with your email address instead.',
       });
     }
 
     return reply.send({
       ok: true,
+      channel: 'sms',
+      maskedTarget: maskPhone(identifier),
       cooldownSeconds: 30,
       rolePreview: account?.label,
       ...(config.otpSandboxMode ? { sandboxOtp: code } : {}),
@@ -524,20 +634,28 @@ app.post(
   async (req, reply) => {
     const body = z
       .object({
-        phone: z.string().min(8).max(20),
+        email: z.string().max(160).optional(),
+        phone: z.string().max(24).optional(),
         code: z.string().regex(/^\d{6}$/),
       })
       .safeParse(req.body);
     if (!body.success) {
-      return reply.code(400).send({ error: 'Enter a valid phone and 6-digit OTP' });
+      return reply.code(400).send({ error: 'Enter a valid email/phone and 6-digit OTP' });
     }
 
-    const phone10 = normalizePhone10(body.data.phone);
+    const rawEmail = body.data.email?.trim() || '';
+    const rawPhone = body.data.phone?.trim() || '';
+    const identifier = rawEmail
+      ? normalizeEmail(rawEmail)
+      : normalizePhone10(rawPhone);
+    if (!identifier) {
+      return reply.code(400).send({ error: 'Email or phone is required' });
+    }
 
     const check = await withScope({ role: 'system' }, async (client) => {
       const lockRes = await client.query(
         `SELECT locked_until FROM public.otp_lockouts WHERE phone = $1`,
-        [phone10]
+        [identifier]
       );
       if (
         lockRes.rows[0] &&
@@ -550,7 +668,7 @@ app.post(
         `SELECT * FROM public.otp_challenges
          WHERE phone = $1 AND purpose = 'login' AND consumed_at IS NULL
          ORDER BY created_at DESC LIMIT 1`,
-        [phone10]
+        [identifier]
       );
       const chal = chalRes.rows[0];
       if (!chal) return { ok: false, code: 400, error: 'Request an OTP first.' };
@@ -558,7 +676,7 @@ app.post(
         return { ok: false, code: 400, error: 'OTP expired. Request a new one.' };
       }
 
-      const candidate = hashOtp(phone10, 'login', body.data.code);
+      const candidate = hashOtp(identifier, 'login', body.data.code);
       if (!safeEqualHex(candidate, chal.otp_hash)) {
         const nextAttempts = Number(chal.attempts) + 1;
         await client.query(
@@ -570,7 +688,7 @@ app.post(
             `INSERT INTO public.otp_lockouts (phone, locked_until)
              VALUES ($1, $2)
              ON CONFLICT (phone) DO UPDATE SET locked_until = EXCLUDED.locked_until`,
-            [phone10, new Date(Date.now() + 2 * 60 * 1000)]
+            [identifier, new Date(Date.now() + 2 * 60 * 1000)]
           );
           return {
             ok: false,
@@ -596,7 +714,7 @@ app.post(
       return reply.code(check.code || 400).send({ error: check.error });
     }
 
-    const account = await findAccountByPhone(phone10);
+    const account = await findAccountByIdentifier(identifier);
     if (!account) return reply.code(404).send({ error: 'Account not found.' });
     if (account.role !== 'superadmin' && account.tenantStatus === 'suspended') {
       return reply.code(403).send({ error: 'ISP workspace is suspended.' });
@@ -605,9 +723,11 @@ app.post(
       return reply.code(403).send({ error: 'Collector account is disabled.' });
     }
 
+    const actorLabel = identifier.includes('@') ? maskEmail(identifier) : maskPhone(identifier);
     const token = signJwt({
       sub: account.sub,
-      phone: phone10,
+      phone: account.phone || identifier,
+      email: account.email || undefined,
       app_role: account.role,
       tenant_id: account.role === 'superadmin' ? undefined : account.tenantId,
       collector_id: account.role === 'collector' ? account.collectorId : undefined,
@@ -623,8 +743,8 @@ app.post(
           client,
           account.role === 'superadmin' ? null : account.tenantId ?? null,
           undefined,
-          'Signed in via verified OTP',
-          maskPhone(phone10),
+          `Signed in via verified ${identifier.includes('@') ? 'Email ' : ''}OTP`,
+          actorLabel,
           account.role
         );
       }
@@ -635,7 +755,8 @@ app.post(
       token,
       session: {
         authenticated: true,
-        phone: phone10,
+        phone: account.phone || '',
+        email: account.email || '',
         role: account.role,
         tenantId: account.role === 'superadmin' ? undefined : account.tenantId,
         collectorId: account.role === 'collector' ? account.collectorId : undefined,
@@ -652,13 +773,14 @@ app.post('/v1/auth/register', async (req, reply) => {
     logoUri: z.string().max(500000).optional(),
     brandColor: z.string().max(16).default('#1E3A5F'),
     ownerName: z.string().min(2).max(100),
+    ownerEmail: z.string().email().max(160).optional(),
     ownerPhone: z.string().min(8).max(20),
     city: z.string().max(60).optional(),
     address: z.string().max(240).optional(),
     gstEnabled: z.boolean().default(false),
     gstin: z.string().max(24).optional(),
     upiId: z.string().max(80).optional(),
-    mandateUpiHandle: z.string().max(80).optional(), // Optional while payments disabled
+    mandateUpiHandle: z.string().max(80).optional(),
     otpCode: z.string().regex(/^\d{6}$/),
   });
   const parsed = schema.safeParse(req.body);
@@ -667,15 +789,20 @@ app.post('/v1/auth/register', async (req, reply) => {
   }
   const d = parsed.data;
   const phone10 = normalizePhone10(d.ownerPhone);
+  const emailNorm = d.ownerEmail ? normalizeEmail(d.ownerEmail) : '';
+  const otpIdentifier = emailNorm || phone10;
   if (phone10.length !== 10) {
     return reply.code(400).send({ error: 'Enter a valid 10-digit mobile number' });
   }
 
-  // Verify no duplicate account
-  if (await findAccountByPhone(phone10)) {
+  // Verify no duplicate account by email or phone
+  if (
+    (emailNorm && (await findAccountByIdentifier(emailNorm))) ||
+    (await findAccountByIdentifier(phone10))
+  ) {
     return reply
       .code(409)
-      .send({ error: 'This mobile number is already registered.' });
+      .send({ error: 'This email or mobile number is already registered.' });
   }
 
   const prefix = derivePrefix(d.businessName, 'ISP');
@@ -685,7 +812,7 @@ app.post('/v1/auth/register', async (req, reply) => {
     const result = await withScope({ role: 'system' }, async (client) => {
       const lockRes = await client.query(
         `SELECT locked_until FROM public.otp_lockouts WHERE phone = $1`,
-        [phone10]
+        [otpIdentifier]
       );
       if (
         lockRes.rows[0] &&
@@ -698,7 +825,7 @@ app.post('/v1/auth/register', async (req, reply) => {
         `SELECT * FROM public.otp_challenges
          WHERE phone = $1 AND purpose = 'register' AND consumed_at IS NULL
          ORDER BY created_at DESC LIMIT 1`,
-        [phone10]
+        [otpIdentifier]
       );
       const chal = chalRes.rows[0];
       if (!chal || new Date(chal.expires_at).getTime() < Date.now()) {
@@ -707,7 +834,7 @@ app.post('/v1/auth/register', async (req, reply) => {
           status: 400,
         };
       }
-      if (!safeEqualHex(hashOtp(phone10, 'register', d.otpCode), chal.otp_hash)) {
+      if (!safeEqualHex(hashOtp(otpIdentifier, 'register', d.otpCode), chal.otp_hash)) {
         const nextAttempts = Number(chal.attempts) + 1;
         await client.query(
           `UPDATE public.otp_challenges SET attempts = $1 WHERE id = $2`,
@@ -718,7 +845,7 @@ app.post('/v1/auth/register', async (req, reply) => {
             `INSERT INTO public.otp_lockouts (phone, locked_until)
              VALUES ($1, $2)
              ON CONFLICT (phone) DO UPDATE SET locked_until = EXCLUDED.locked_until`,
-            [phone10, new Date(Date.now() + 2 * 60 * 1000)]
+            [otpIdentifier, new Date(Date.now() + 2 * 60 * 1000)]
           );
           return {
             error: 'Too many invalid attempts. Locked for 2 minutes.',
@@ -737,9 +864,10 @@ app.post('/v1/auth/register', async (req, reply) => {
       const tRes = await client.query(
         `INSERT INTO public.tenants (
            business_name, tagline, logo_url, brand_color, owner_name, owner_phone,
-           support_phone, city, address, gst_enabled, gstin, upi_id, upi_payee_name,
-           bill_prefix, user_prefix, status, saas_monthly_fee, renewal_date
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'active',$16,current_date + 30)
+           owner_email, support_phone, support_email, city, address, gst_enabled,
+           gstin, upi_id, upi_payee_name, bill_prefix, user_prefix, status,
+           saas_monthly_fee, renewal_date
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'active',$18,current_date + 30)
          RETURNING *`,
         [
           d.businessName.trim(),
@@ -748,7 +876,9 @@ app.post('/v1/auth/register', async (req, reply) => {
           d.brandColor,
           d.ownerName.trim(),
           phone10,
+          emailNorm,
           phone10,
+          emailNorm,
           d.city?.trim() || '',
           d.address?.trim() || '',
           d.gstEnabled,
@@ -791,7 +921,7 @@ app.post('/v1/auth/register', async (req, reply) => {
         tenant.id,
         undefined,
         `Registered ISP "${tenant.business_name}" · Full Standard Plan unlocked`,
-        maskPhone(phone10),
+        emailNorm ? maskEmail(emailNorm) : maskPhone(phone10),
         'admin'
       );
 
@@ -805,6 +935,7 @@ app.post('/v1/auth/register', async (req, reply) => {
     const token = signJwt({
       sub: result.tenant.id,
       phone: phone10,
+      email: emailNorm || undefined,
       app_role: 'admin',
       tenant_id: result.tenant.id,
     });
@@ -1642,6 +1773,7 @@ app.post('/v1/collectors', { preHandler: requireTenantOwner }, async (req, reply
     .object({
       name: z.string().min(1).max(100),
       phone: z.string().min(8).max(20),
+      email: z.string().email().max(160).optional().or(z.literal('')),
       areaIds: z.array(z.string().uuid()).default([]),
       permissions: z.record(z.boolean()).optional(),
     })
@@ -1649,6 +1781,7 @@ app.post('/v1/collectors', { preHandler: requireTenantOwner }, async (req, reply
   if (!body.success) return reply.code(400).send({ error: 'Invalid collector details' });
   const phone10 = normalizePhone10(body.data.phone);
   if (phone10.length !== 10) return reply.code(400).send({ error: 'Enter a valid 10-digit mobile number' });
+  const emailNorm = body.data.email ? normalizeEmail(body.data.email) : '';
   const tenantId = req.auth!.tenant_id!;
 
   try {
@@ -1657,9 +1790,9 @@ app.post('/v1/collectors', { preHandler: requireTenantOwner }, async (req, reply
       const code = `CL-${String(Number(cntRes.rows[0].cnt) + 1).padStart(2, '0')}`;
       const perms = { ...DEFAULT_COLLECTOR_PERMISSIONS, ...(body.data.permissions || {}) };
       const res = await client.query(
-        `INSERT INTO public.collectors (tenant_id, name, phone, code, area_ids, permissions)
-         VALUES ($1,$2,$3,$4,$5::uuid[],$6::jsonb) RETURNING *`,
-        [tenantId, body.data.name.trim(), phone10, code, body.data.areaIds, JSON.stringify(perms)]
+        `INSERT INTO public.collectors (tenant_id, name, phone, email, code, area_ids, permissions)
+         VALUES ($1,$2,$3,$4,$5,$6::uuid[],$7::jsonb) RETURNING *`,
+        [tenantId, body.data.name.trim(), phone10, emailNorm, code, body.data.areaIds, JSON.stringify(perms)]
       );
       await writeAudit(client, tenantId, req.auth, `Added collector ${body.data.name.trim()} (${code})`);
       return reply.code(201).send({ ok: true, collector: res.rows[0] });
@@ -1677,6 +1810,7 @@ app.patch('/v1/collectors/:id', { preHandler: requireTenantOwner }, async (req, 
     .object({
       name: z.string().min(1).max(100).optional(),
       phone: z.string().min(8).max(20).optional(),
+      email: z.string().email().max(160).optional().or(z.literal('')),
       areaIds: z.array(z.string().uuid()).optional(),
       active: z.boolean().optional(),
       permissions: z.record(z.boolean()).optional(),
@@ -1692,13 +1826,16 @@ app.patch('/v1/collectors/:id', { preHandler: requireTenantOwner }, async (req, 
         `UPDATE public.collectors SET
            name = COALESCE($1, name),
            phone = COALESCE($2, phone),
-           area_ids = COALESCE($3::uuid[], area_ids),
-           active = COALESCE($4, active),
-           permissions = COALESCE($5::jsonb, permissions)
-         WHERE id = $6 RETURNING *`,
+           email = CASE WHEN $3::boolean THEN $4 ELSE email END,
+           area_ids = COALESCE($5::uuid[], area_ids),
+           active = COALESCE($6, active),
+           permissions = COALESCE($7::jsonb, permissions)
+         WHERE id = $8 RETURNING *`,
         [
           d.name ? d.name.trim() : null,
           d.phone ? normalizePhone10(d.phone) : null,
+          d.email !== undefined,
+          d.email ? normalizeEmail(d.email) : '',
           d.areaIds ?? null,
           d.active ?? null,
           d.permissions ? JSON.stringify(d.permissions) : null,

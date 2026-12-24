@@ -132,7 +132,8 @@ export interface Collector {
   id: string;
   tenantId?: string;
   name: string;
-  phone: string; // Registered phone used for OTP-only login
+  phone: string; // Contact phone
+  email?: string; // Registered email used for Email OTP login
   code: string;
   areaIds: string[];
   active: boolean;
@@ -266,7 +267,8 @@ export interface AuditLogEntry {
 }
 
 export interface SuperAdminConfig {
-  phone: string; // OTP-only Super Admin phone
+  phone: string; // Super Admin phone fallback
+  email?: string; // Super Admin Email OTP login
   platformName: string;
 }
 
@@ -275,6 +277,7 @@ export interface AuthSession {
   sessionToken: string;
   tenantId?: string;
   phone: string;
+  email?: string;
   role: 'superadmin' | 'admin' | 'collector';
   collectorId?: string;
   signedInAt: string;
@@ -292,7 +295,8 @@ export interface CRMSettings {
   logoUri?: string;
   brandColor: string;
   ownerName: string;
-  ownerPhone: string; // Registered phone for OTP-only login
+  ownerPhone: string; // Contact & WhatsApp phone
+  ownerEmail?: string; // Registered email for Email OTP login
   address: string;
   city: string;
   state: string;
