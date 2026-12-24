@@ -28,6 +28,12 @@
     "plugins": [
       "expo-sharing",
       "expo-secure-store"
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "ee655ca6-0be8-4ffb-9ae6-2349d69b570a"
+      }
+    },
+    "owner": "naman101130"
   }
 }
