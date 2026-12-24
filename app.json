@@ -6,7 +6,12 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
-    "backgroundColor": "#050507",
+    "backgroundColor": "#0B0E15",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0B0E15"
+    },
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.next19.ispcrm"
@@ -14,7 +19,7 @@
     "android": {
       "package": "com.next19.ispcrm",
       "adaptiveIcon": {
-        "backgroundColor": "#050507",
+        "backgroundColor": "#0B0E15",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -27,7 +32,20 @@
     },
     "plugins": [
       "expo-sharing",
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 180,
+          "resizeMode": "contain",
+          "backgroundColor": "#0B0E15",
+          "dark": {
+            "image": "./assets/splash-icon.png",
+            "backgroundColor": "#0B0E15"
+          }
+        }
+      ]
     ],
     "extra": {
       "eas": {
