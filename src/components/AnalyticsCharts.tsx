@@ -3,7 +3,9 @@ import {
   Animated,
   Easing,
   LayoutChangeEvent,
+  Modal,
   PanResponder,
+  Platform,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -11,7 +13,6 @@ import {
 } from 'react-native';
 import Svg, {
   Circle,
-  ClipPath,
   Defs,
   Line,
   LinearGradient,
@@ -21,13 +22,11 @@ import Svg, {
   Stop,
 } from 'react-native-svg';
 import { Feather } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, radius, spacing, typography } from '../theme/tokens';
 import { formatCurrency } from '../utils/format';
 import { hapticLight } from '../utils/haptics';
-import { HairlineCard, SegmentedTabs, SheetModal } from './MinimalPrimitives';
-
-const AnimatedRect = Animated.createAnimatedComponent(Rect);
-const AnimatedCircle = Animated.createAnimatedComponent(Circle);
+import { SegmentedTabs } from './MinimalPrimitives';
 
 export interface DailyBarPoint {
   label: string;
@@ -38,8 +37,11 @@ export interface DailyBarPoint {
 
 export type ChartRange = '7d' | '30d' | '3m' | '12m';
 
-/** Doherty-tuned fast count-up hook (≤ 380ms) for live metric numbers. */
-export function useCountUp(target: number, durationMs = 360): number {
+/**
+ * Velvety Apple-style easeOutQuart count-up hook:
+ * snappy launch (<120ms feels responsive), silky deceleration to the exact value.
+ */
+export function useCountUp(target: number, durationMs = 680): number {
   const [display, setDisplay] = useState(0);
   const prevRef = useRef(0);
 
@@ -55,8 +57,8 @@ export function useCountUp(target: number, durationMs = 360): number {
     const tick = () => {
       const elapsed = Date.now() - startedAt;
       const t = Math.min(1, elapsed / durationMs);
-      // easeOutCubic
-      const eased = 1 - Math.pow(1 - t, 3);
+      // easeOutQuart: ultra-smooth landing
+      const eased = 1 - Math.pow(1 - t, 4);
       setDisplay(Math.round(startVal + (endVal - startVal) * eased));
       if (t < 1) {
         raf = requestAnimationFrame(tick);
@@ -71,7 +73,7 @@ export function useCountUp(target: number, durationMs = 360): number {
   return display;
 }
 
-/** Builds a smooth cubic Bezier SVG path through data points. */
+/** Builds a smooth monotone-like cubic Bezier SVG path through points. */
 function buildSmoothPath(pts: { x: number; y: number }[]): string {
   if (pts.length === 0) return '';
   if (pts.length === 1) return `M ${pts[0].x} ${pts[0].y}`;
@@ -79,15 +81,34 @@ function buildSmoothPath(pts: { x: number; y: number }[]): string {
   for (let i = 0; i < pts.length - 1; i += 1) {
     const p0 = pts[i];
     const p1 = pts[i + 1];
-    const cx = (p0.x + p1.x) / 2;
-    d += ` C ${cx} ${p0.y}, ${cx} ${p1.y}, ${p1.x} ${p1.y}`;
+    const dx = p1.x - p0.x;
+    const c1x = p0.x + dx * 0.45;
+    const c2x = p1.x - dx * 0.45;
+    d += ` C ${c1x} ${p0.y}, ${c2x} ${p1.y}, ${p1.x} ${p1.y}`;
   }
   return d;
 }
 
 /**
+ * Converts daily payment buckets into real cumulative progress points
+ * so even 1-2 active payment days produce a truthful, clean climbing curve
+ * (never a flat dead line stuck at the bottom!).
+ */
+function toCumulativePoints(data: DailyBarPoint[]): DailyBarPoint[] {
+  let running = 0;
+  return data.map((d) => {
+    running += d.amount;
+    return {
+      ...d,
+      amount: running,
+    };
+  });
+}
+
+/**
  * Reusable interactive animated spline chart with thumb-scrubbing crosshair.
- * Used inline on HeroSplineCard and enlarged inside RevenueChartSheet.
+ * Uses a pure Animated.View overflow-hidden reveal mask (100% glitch-free on Android & iOS —
+ * NEVER uses SVG AnimatedRect ClipPath which can stall on Android!).
  */
 export const InteractiveSplineChart: React.FC<{
   data: DailyBarPoint[];
@@ -96,6 +117,8 @@ export const InteractiveSplineChart: React.FC<{
   strokeColor?: string;
   onScrub?: (point: DailyBarPoint | null, index: number | null) => void;
   showAxisLabels?: boolean;
+  showGridLines?: boolean;
+  cumulative?: boolean;
   animKey?: string;
 }> = ({
   data,
@@ -104,14 +127,17 @@ export const InteractiveSplineChart: React.FC<{
   strokeColor,
   onScrub,
   showAxisLabels = false,
+  showGridLines = false,
+  cumulative = false,
   animKey = 'default',
 }) => {
   const [width, setWidth] = useState(320);
   const [activeIdx, setActiveIdx] = useState<number | null>(null);
   const lastHapticIdx = useRef<number | null>(null);
   const revealAnim = useRef(new Animated.Value(0)).current;
+  const dotOpacity = useRef(new Animated.Value(0)).current;
 
-  const safeData = useMemo(
+  const rawData = useMemo(
     () =>
       data.length >= 2
         ? data
@@ -122,37 +148,58 @@ export const InteractiveSplineChart: React.FC<{
     [data]
   );
 
-  const padX = 12;
-  const padTop = 18;
-  const padBot = 16;
-  const maxVal = Math.max(100, ...safeData.map((d) => d.amount));
+  // Use cumulative values for plotted curve height when requested,
+  // while preserving raw daily values for scrub callback if not cumulative.
+  const plottedData = useMemo(
+    () => (cumulative ? toCumulativePoints(rawData) : rawData),
+    [rawData, cumulative]
+  );
+
+  const padX = 14;
+  const padTop = 20;
+  const padBot = 18;
+  const maxVal = Math.max(100, ...plottedData.map((d) => d.amount));
 
   const points = useMemo(
     () =>
-      safeData.map((d, i) => {
-        const x = padX + (i / (safeData.length - 1)) * Math.max(1, width - padX * 2);
+      plottedData.map((d, i) => {
+        const x = padX + (i / (plottedData.length - 1)) * Math.max(1, width - padX * 2);
         const norm = d.amount / maxVal;
         const y = height - padBot - norm * (height - padTop - padBot);
-        return { x, y, item: d };
+        return { x, y, plotted: d, raw: rawData[i] };
       }),
-    [safeData, width, height, maxVal]
+    [plottedData, rawData, width, height, maxVal]
   );
 
-  // Doherty-threshold curve reveal animation (360ms)
+  // Smooth, glitch-free reveal animation using native View mask
   useEffect(() => {
     revealAnim.setValue(0);
-    Animated.timing(revealAnim, {
+    dotOpacity.setValue(0);
+    Animated.sequence([
+      Animated.timing(revealAnim, {
+        toValue: 1,
+        duration: 620,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: false,
+      }),
+    ]).start();
+    Animated.timing(dotOpacity, {
       toValue: 1,
-      duration: 360,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: false,
+      duration: 280,
+      delay: 320,
+      easing: Easing.out(Easing.quad),
+      useNativeDriver: true,
     }).start();
-  }, [animKey, safeData.length]);
+  }, [animKey, rawData.length, maxVal]);
 
   const pickIndexForX = (localX: number) => {
     const usable = Math.max(1, width - padX * 2);
     const ratio = Math.max(0, Math.min(1, (localX - padX) / usable));
-    return Math.round(ratio * (safeData.length - 1));
+    return Math.round(ratio * (rawData.length - 1));
+  };
+
+  const emitScrub = (idx: number) => {
+    onScrub?.(plottedData[idx], idx);
   };
 
   const panResponder = useMemo(
@@ -166,7 +213,7 @@ export const InteractiveSplineChart: React.FC<{
           setActiveIdx(idx);
           lastHapticIdx.current = idx;
           hapticLight();
-          onScrub?.(safeData[idx], idx);
+          emitScrub(idx);
         },
         onPanResponderMove: (evt) => {
           const idx = pickIndexForX(evt.nativeEvent.locationX);
@@ -174,7 +221,7 @@ export const InteractiveSplineChart: React.FC<{
             lastHapticIdx.current = idx;
             setActiveIdx(idx);
             hapticLight();
-            onScrub?.(safeData[idx], idx);
+            emitScrub(idx);
           }
         },
         onPanResponderRelease: () => {
@@ -188,7 +235,7 @@ export const InteractiveSplineChart: React.FC<{
           onScrub?.(null, null);
         },
       }),
-    [width, safeData, onScrub]
+    [width, plottedData, rawData, onScrub]
   );
 
   const linePath = buildSmoothPath(points);
@@ -198,7 +245,9 @@ export const InteractiveSplineChart: React.FC<{
   const activePt = activeIdx !== null ? points[activeIdx] : null;
   const displayDot = activePt ?? last;
   const accentStroke = strokeColor || (isDark ? '#FFFFFF' : '#A8387A');
-  const clipWidth = revealAnim.interpolate({
+  const gradId = `chart_${animKey.replace(/[^a-zA-Z0-9]/g, '_')}`;
+
+  const maskWidth = revealAnim.interpolate({
     inputRange: [0, 1],
     outputRange: [0, width],
   });
@@ -213,90 +262,143 @@ export const InteractiveSplineChart: React.FC<{
       <View
         onLayout={handleLayout}
         {...panResponder.panHandlers}
-        style={{ width: '100%', height }}
+        style={{ width: '100%', height, position: 'relative' }}
       >
-        <Svg width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
-          <Defs>
-            <LinearGradient id={`areaGrad_${animKey}`} x1="0" y1="0" x2="0" y2="1">
-              <Stop
-                offset="0%"
-                stopColor={isDark ? '#F4A2D0' : '#A8387A'}
-                stopOpacity={isDark ? '0.32' : '0.20'}
-              />
-              <Stop
-                offset="100%"
-                stopColor={isDark ? '#F4A2D0' : '#A8387A'}
-                stopOpacity="0"
-              />
-            </LinearGradient>
-            <LinearGradient id={`strokeGrad_${animKey}`} x1="0" y1="0" x2="1" y2="0">
-              <Stop
-                offset="0%"
-                stopColor={isDark ? 'rgba(255,255,255,0.40)' : 'rgba(168,56,122,0.45)'}
-              />
-              <Stop offset="100%" stopColor={accentStroke} />
-            </LinearGradient>
-            <ClipPath id={`revealClip_${animKey}`}>
-              <AnimatedRect x={0} y={0} width={clipWidth} height={height} />
-            </ClipPath>
-          </Defs>
+        {/* Subtle horizontal reference grid lines for full-screen chart */}
+        {showGridLines ? (
+          <Svg
+            width={width}
+            height={height}
+            viewBox={`0 0 ${width} ${height}`}
+            style={StyleSheet.absoluteFill}
+          >
+            {[0.25, 0.5, 0.75].map((f) => {
+              const gy = padTop + (height - padTop - padBot) * f;
+              return (
+                <Line
+                  key={f}
+                  x1={padX}
+                  y1={gy}
+                  x2={width - padX}
+                  y2={gy}
+                  stroke={isDark ? 'rgba(255,255,255,0.08)' : 'rgba(17,19,21,0.08)'}
+                  strokeWidth={1}
+                  strokeDasharray="4 6"
+                />
+              );
+            })}
+          </Svg>
+        ) : null}
 
-          {/* Animated clipped curve & area */}
-          <AnimatedRect x={0} y={0} width={0} height={0} fill="none" />
-          <Path
-            d={areaPath}
-            fill={`url(#areaGrad_${animKey})`}
-            clipPath={`url(#revealClip_${animKey})`}
-          />
-          <Path
-            d={linePath}
-            fill="none"
-            stroke={`url(#strokeGrad_${animKey})`}
-            strokeWidth={2.5}
-            strokeLinecap="round"
-            clipPath={`url(#revealClip_${animKey})`}
-          />
-
-          {/* Thumb-scrub crosshair guide line */}
-          {activePt ? (
-            <Line
-              x1={activePt.x}
-              y1={4}
-              x2={activePt.x}
-              y2={height - 2}
-              stroke={isDark ? 'rgba(255,255,255,0.34)' : 'rgba(17,19,21,0.22)'}
-              strokeWidth={1}
-              strokeDasharray="3 4"
+        {/* Glitch-free animated View reveal mask (works identically on Android & iOS!) */}
+        <Animated.View
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            height,
+            width: maskWidth,
+            overflow: 'hidden',
+          }}
+        >
+          <Svg width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
+            <Defs>
+              <LinearGradient id={`${gradId}_area`} x1="0" y1="0" x2="0" y2="1">
+                <Stop
+                  offset="0%"
+                  stopColor={isDark ? '#F4A2D0' : '#A8387A'}
+                  stopOpacity={isDark ? '0.36' : '0.20'}
+                />
+                <Stop
+                  offset="65%"
+                  stopColor={isDark ? '#C84B93' : '#C84B93'}
+                  stopOpacity={isDark ? '0.10' : '0.06'}
+                />
+                <Stop
+                  offset="100%"
+                  stopColor={isDark ? '#F4A2D0' : '#A8387A'}
+                  stopOpacity="0"
+                />
+              </LinearGradient>
+              <LinearGradient id={`${gradId}_stroke`} x1="0" y1="0" x2="1" y2="0">
+                <Stop
+                  offset="0%"
+                  stopColor={isDark ? 'rgba(255,255,255,0.42)' : 'rgba(168,56,122,0.45)'}
+                />
+                <Stop offset="100%" stopColor={accentStroke} />
+              </LinearGradient>
+            </Defs>
+            <Path d={areaPath} fill={`url(#${gradId}_area)`} />
+            <Path
+              d={linePath}
+              fill="none"
+              stroke={`url(#${gradId}_stroke)`}
+              strokeWidth={2.6}
+              strokeLinecap="round"
+              strokeLinejoin="round"
             />
-          ) : null}
+          </Svg>
+        </Animated.View>
 
-          {/* Luminous active/endpoint dot */}
-          <Circle
-            cx={displayDot.x}
-            cy={displayDot.y}
-            r={activePt ? 12 : 9}
-            fill={isDark ? '#FFFFFF' : '#A8387A'}
-            fillOpacity={activePt ? 0.28 : 0.20}
-          />
-          <Circle
-            cx={displayDot.x}
-            cy={displayDot.y}
-            r={activePt ? 5.5 : 4.5}
-            fill={isDark ? '#FFFFFF' : '#A8387A'}
-          />
-        </Svg>
+        {/* Thumb-scrub vertical guide + luminous dot layer (always crisp on top) */}
+        <Animated.View
+          pointerEvents="none"
+          style={[StyleSheet.absoluteFill, { opacity: activePt ? 1 : dotOpacity }]}
+        >
+          <Svg width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
+            {activePt ? (
+              <Line
+                x1={activePt.x}
+                y1={6}
+                x2={activePt.x}
+                y2={height - 4}
+                stroke={isDark ? 'rgba(255,255,255,0.38)' : 'rgba(17,19,21,0.24)'}
+                strokeWidth={1}
+                strokeDasharray="3 4"
+              />
+            ) : null}
+            <Circle
+              cx={displayDot.x}
+              cy={displayDot.y}
+              r={activePt ? 13 : 10}
+              fill={isDark ? '#FFFFFF' : '#A8387A'}
+              fillOpacity={activePt ? 0.30 : 0.22}
+            />
+            <Circle
+              cx={displayDot.x}
+              cy={displayDot.y}
+              r={activePt ? 5.5 : 4.5}
+              fill={isDark ? '#FFFFFF' : '#A8387A'}
+            />
+          </Svg>
+        </Animated.View>
       </View>
 
       {showAxisLabels ? (
         <View style={styles.axisRow}>
-          <Text style={[styles.axisLabel, { color: isDark ? 'rgba(235,235,245,0.44)' : colors.textMuted }]}>
-            {safeData[0]?.label}
+          <Text
+            style={[
+              styles.axisLabel,
+              { color: isDark ? 'rgba(235,235,245,0.52)' : colors.textMuted },
+            ]}
+          >
+            {rawData[0]?.label}
           </Text>
-          <Text style={[styles.axisLabel, { color: isDark ? 'rgba(235,235,245,0.44)' : colors.textMuted }]}>
-            {safeData[Math.floor(safeData.length / 2)]?.label}
+          <Text
+            style={[
+              styles.axisLabel,
+              { color: isDark ? 'rgba(235,235,245,0.52)' : colors.textMuted },
+            ]}
+          >
+            {rawData[Math.floor(rawData.length / 2)]?.label}
           </Text>
-          <Text style={[styles.axisLabel, { color: isDark ? 'rgba(235,235,245,0.44)' : colors.textMuted }]}>
-            {safeData[safeData.length - 1]?.label}
+          <Text
+            style={[
+              styles.axisLabel,
+              { color: isDark ? 'rgba(235,235,245,0.52)' : colors.textMuted },
+            ]}
+          >
+            {rawData[rawData.length - 1]?.label}
           </Text>
         </View>
       ) : null}
@@ -305,8 +407,8 @@ export const InteractiveSplineChart: React.FC<{
 };
 
 /**
- * Hero Revenue Spline Card — animates metrics & curve on Home entry,
- * supports direct thumb scrubbing, and taps to open the full expandable chart sheet.
+ * Hero Revenue Spline Card — plum/orchid ambient glow, smooth cumulative curve,
+ * silky count-up metric, direct thumb-scrubbing, and tap to open 100% full-screen chart.
  */
 export const HeroSplineCard: React.FC<{
   title: string;
@@ -328,7 +430,7 @@ export const HeroSplineCard: React.FC<{
   onPress,
 }) => {
   const [scrubPoint, setScrubPoint] = useState<DailyBarPoint | null>(null);
-  const animatedTotal = useCountUp(amount, 380);
+  const animatedTotal = useCountUp(amount, 680);
   const displayValue = scrubPoint ? scrubPoint.amount : animatedTotal;
 
   return (
@@ -348,16 +450,16 @@ export const HeroSplineCard: React.FC<{
       <View style={StyleSheet.absoluteFill} pointerEvents="none">
         <Svg width="100%" height="100%" viewBox="0 0 360 220" preserveAspectRatio="none">
           <Defs>
-            <RadialGradient id="plumGlow" cx="56%" cy="98%" rx="68%" ry="60%">
+            <RadialGradient id="plumGlow" cx="56%" cy="98%" rx="70%" ry="62%">
               <Stop
                 offset="0%"
                 stopColor={isDark ? '#D14F9C' : '#C84B93'}
-                stopOpacity={isDark ? '0.62' : '0.18'}
+                stopOpacity={isDark ? '0.66' : '0.18'}
               />
               <Stop
                 offset="48%"
                 stopColor={isDark ? '#5C1B44' : '#E9B9D5'}
-                stopOpacity={isDark ? '0.32' : '0.09'}
+                stopOpacity={isDark ? '0.34' : '0.09'}
               />
               <Stop offset="100%" stopColor={isDark ? '#09070B' : '#FFFFFF'} stopOpacity="0" />
             </RadialGradient>
@@ -388,10 +490,10 @@ export const HeroSplineCard: React.FC<{
             styles.heroIconRing,
             {
               backgroundColor: isDark
-                ? 'rgba(255,255,255,0.07)'
+                ? 'rgba(255,255,255,0.08)'
                 : 'rgba(17,19,21,0.05)',
               borderColor: isDark
-                ? 'rgba(255,255,255,0.14)'
+                ? 'rgba(255,255,255,0.16)'
                 : 'rgba(17,19,21,0.08)',
             },
           ]}
@@ -423,7 +525,7 @@ export const HeroSplineCard: React.FC<{
         >
           {scrubPoint ? (
             <Text style={{ color: isDark ? '#F4A2D0' : '#A8387A', fontWeight: '600' }}>
-              Tracking · Drag to scrub
+              Cumulative · Drag to scrub
             </Text>
           ) : (
             <>
@@ -436,12 +538,13 @@ export const HeroSplineCard: React.FC<{
         </Text>
       </View>
 
-      {/* Live interactive scrubbing curve */}
+      {/* Smooth cumulative curve (always visually clean, even with 1 active day!) */}
       <View style={styles.curveWrap}>
         <InteractiveSplineChart
           data={data}
-          height={102}
+          height={108}
           isDark={isDark}
+          cumulative
           onScrub={(pt) => setScrubPoint(pt)}
           animKey="hero"
         />
@@ -451,8 +554,9 @@ export const HeroSplineCard: React.FC<{
 };
 
 /**
- * Expandable Draggable Revenue Chart Sheet (80% -> Full Screen)
- * Hick's Law: keeps Home calm, reveals 7D / 30D / 3M / 12M filters + scrubbing here!
+ * 100% Full-Screen Interactive Revenue Chart Modal with signature plum/orchid ambient gradient.
+ * Opens edge-to-edge full screen with smooth fade + lift, 7D / 30D / 3M / 12M filters,
+ * Daily / Cumulative toggle, huge thumb-scrubbing chart, and live stats.
  */
 export const RevenueChartSheet: React.FC<{
   visible: boolean;
@@ -471,90 +575,322 @@ export const RevenueChartSheet: React.FC<{
   currencySymbol,
   isDark = true,
 }) => {
+  const insets = useSafeAreaInsets();
   const [scrubPoint, setScrubPoint] = useState<DailyBarPoint | null>(null);
+  const [chartMode, setChartMode] = useState<'cumulative' | 'daily'>('cumulative');
+  const fadeAnim = useRef(new Animated.Value(0)).current;
+  const liftAnim = useRef(new Animated.Value(22)).current;
 
   useEffect(() => {
     setScrubPoint(null);
-  }, [range, visible]);
+  }, [range, chartMode, visible]);
 
-  const total = useMemo(
-    () => data.reduce((sum, d) => sum + d.amount, 0),
-    [data]
-  );
-  const animatedTotal = useCountUp(total, 320);
+  useEffect(() => {
+    if (visible) {
+      fadeAnim.setValue(0);
+      liftAnim.setValue(24);
+      Animated.parallel([
+        Animated.timing(fadeAnim, {
+          toValue: 1,
+          duration: 280,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+        Animated.spring(liftAnim, {
+          toValue: 0,
+          damping: 26,
+          stiffness: 260,
+          mass: 0.9,
+          useNativeDriver: true,
+        }),
+      ]).start();
+    }
+  }, [visible]);
+
+  const handleClose = () => {
+    Animated.parallel([
+      Animated.timing(fadeAnim, {
+        toValue: 0,
+        duration: 180,
+        useNativeDriver: true,
+      }),
+      Animated.timing(liftAnim, {
+        toValue: 20,
+        duration: 180,
+        useNativeDriver: true,
+      }),
+    ]).start(() => onClose());
+  };
+
+  const total = useMemo(() => data.reduce((sum, d) => sum + d.amount, 0), [data]);
+  const animatedTotal = useCountUp(total, 580);
   const avg = data.length > 0 ? Math.round(total / data.length) : 0;
+  const animatedAvg = useCountUp(avg, 580);
   const peak = useMemo(() => {
     if (data.length === 0) return { label: '—', amount: 0 };
     return data.reduce((best, cur) => (cur.amount > best.amount ? cur : best), data[0]);
   }, [data]);
+  const animatedPeak = useCountUp(peak.amount, 580);
 
   const shownValue = scrubPoint ? scrubPoint.amount : animatedTotal;
 
   return (
-    <SheetModal
+    <Modal
       visible={visible}
-      onClose={onClose}
-      title="Revenue Trend"
-      subtitle="Drag across chart to inspect any period"
-      initialHeightRatio={0.8}
-      allowExpandFull
+      transparent
+      animationType="none"
+      onRequestClose={handleClose}
+      statusBarTranslucent
     >
-      {/* Clean 4-choice filter bar (Hick's Law) */}
-      <SegmentedTabs<ChartRange>
-        value={range}
-        onChange={onChangeRange}
-        items={[
-          { key: '7d', label: '7D' },
-          { key: '30d', label: '30D' },
-          { key: '3m', label: '3M' },
-          { key: '12m', label: '12M' },
+      <Animated.View
+        style={[
+          styles.fsRoot,
+          {
+            backgroundColor: isDark ? '#07050A' : '#F4F4F8',
+            opacity: fadeAnim,
+          },
         ]}
-      />
-
-      <HairlineCard>
-        <View style={styles.sheetStatTop}>
-          <Text style={styles.sheetMicro}>
-            {scrubPoint
-              ? scrubPoint.fullLabel || scrubPoint.label
-              : `Total · ${range.toUpperCase()}`}
-          </Text>
-          <Text style={[styles.sheetHeroVal, typography.tabular]}>
-            {formatCurrency(shownValue, currencySymbol)}
-          </Text>
+      >
+        {/* Signature rich full-screen ambient gradient backdrop */}
+        <View style={StyleSheet.absoluteFill} pointerEvents="none">
+          <Svg width="100%" height="100%" viewBox="0 0 390 844" preserveAspectRatio="none">
+            <Defs>
+              <RadialGradient id="fsPlumTop" cx="72%" cy="18%" rx="78%" ry="42%">
+                <Stop
+                  offset="0%"
+                  stopColor={isDark ? '#D14F9C' : '#C84B93'}
+                  stopOpacity={isDark ? '0.42' : '0.14'}
+                />
+                <Stop
+                  offset="55%"
+                  stopColor={isDark ? '#4F183B' : '#F3D2E5'}
+                  stopOpacity={isDark ? '0.20' : '0.07'}
+                />
+                <Stop offset="100%" stopColor={isDark ? '#07050A' : '#F4F4F8'} stopOpacity="0" />
+              </RadialGradient>
+              <RadialGradient id="fsSapphireBot" cx="18%" cy="84%" rx="70%" ry="38%">
+                <Stop
+                  offset="0%"
+                  stopColor={isDark ? '#4D7CFE' : '#3B82F6'}
+                  stopOpacity={isDark ? '0.34' : '0.12'}
+                />
+                <Stop
+                  offset="55%"
+                  stopColor={isDark ? '#142357' : '#DBEAFE'}
+                  stopOpacity={isDark ? '0.14' : '0.05'}
+                />
+                <Stop offset="100%" stopColor={isDark ? '#07050A' : '#F4F4F8'} stopOpacity="0" />
+              </RadialGradient>
+            </Defs>
+            <Rect x={0} y={0} width={390} height={844} fill="url(#fsPlumTop)" />
+            <Rect x={0} y={0} width={390} height={844} fill="url(#fsSapphireBot)" />
+          </Svg>
         </View>
 
-        <View style={{ marginTop: 12 }}>
-          <InteractiveSplineChart
-            data={data}
-            height={220}
-            isDark={isDark}
-            showAxisLabels
-            animKey={`sheet_${range}`}
-            onScrub={(pt) => setScrubPoint(pt)}
+        <Animated.View
+          style={[
+            styles.fsInner,
+            {
+              paddingTop: Math.max(insets.top + 8, 20),
+              paddingBottom: Math.max(insets.bottom + 16, 24),
+              transform: [{ translateY: liftAnim }],
+            },
+          ]}
+        >
+          {/* Full-screen header */}
+          <View style={styles.fsHeader}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.fsTitle, { color: isDark ? '#FFFFFF' : '#111315' }]}>
+                Revenue Analytics
+              </Text>
+              <Text style={[styles.fsSubtitle, { color: isDark ? 'rgba(235,235,245,0.56)' : colors.textMuted }]}>
+                Drag across the curve to inspect any period
+              </Text>
+            </View>
+            <TouchableOpacity
+              onPress={handleClose}
+              style={[
+                styles.fsCloseBtn,
+                {
+                  backgroundColor: isDark
+                    ? 'rgba(255,255,255,0.12)'
+                    : 'rgba(17,19,21,0.08)',
+                },
+              ]}
+              activeOpacity={0.75}
+              accessibilityLabel="Close full screen chart"
+            >
+              <Feather
+                name="minimize-2"
+                size={16}
+                color={isDark ? '#FFFFFF' : '#111315'}
+              />
+            </TouchableOpacity>
+          </View>
+
+          {/* Hero live number */}
+          <View style={styles.fsMetricBlock}>
+            <Text style={[styles.fsMetricLabel, { color: isDark ? '#F4A2D0' : '#A8387A' }]}>
+              {scrubPoint
+                ? scrubPoint.fullLabel || scrubPoint.label
+                : chartMode === 'cumulative'
+                ? `Cumulative · ${range.toUpperCase()}`
+                : `Period Total · ${range.toUpperCase()}`}
+            </Text>
+            <Text
+              style={[
+                styles.fsMetricNumber,
+                typography.tabular,
+                { color: isDark ? '#FFFFFF' : '#111315' },
+              ]}
+            >
+              {formatCurrency(shownValue, currencySymbol)}
+            </Text>
+          </View>
+
+          {/* Range filters (Hick's Law: clean 4 options) */}
+          <SegmentedTabs<ChartRange>
+            value={range}
+            onChange={onChangeRange}
+            items={[
+              { key: '7d', label: '7D' },
+              { key: '30d', label: '30D' },
+              { key: '3m', label: '3M' },
+              { key: '12m', label: '12M' },
+            ]}
           />
-        </View>
-      </HairlineCard>
 
-      <View style={styles.sheetMetaGrid}>
-        <HairlineCard style={{ flex: 1 }}>
-          <Text style={styles.sheetMicro}>Average</Text>
-          <Text style={[styles.sheetMiniVal, typography.tabular]}>
-            {formatCurrency(avg, currencySymbol)}
-          </Text>
-        </HairlineCard>
-        <HairlineCard style={{ flex: 1 }}>
-          <Text style={styles.sheetMicro}>Peak ({peak.label})</Text>
-          <Text style={[styles.sheetMiniVal, typography.tabular]}>
-            {formatCurrency(peak.amount, currencySymbol)}
-          </Text>
-        </HairlineCard>
-      </View>
-    </SheetModal>
+          {/* Large interactive glass chart canvas */}
+          <View
+            style={[
+              styles.fsChartCard,
+              {
+                backgroundColor: isDark
+                  ? 'rgba(16, 14, 22, 0.56)'
+                  : 'rgba(255, 255, 255, 0.72)',
+                borderColor: isDark
+                  ? 'rgba(255, 255, 255, 0.14)'
+                  : 'rgba(17, 19, 21, 0.08)',
+              },
+            ]}
+          >
+            <View style={styles.fsModeRow}>
+              <Text style={[styles.fsModeHint, { color: isDark ? 'rgba(235,235,245,0.52)' : colors.textMuted }]}>
+                {chartMode === 'cumulative' ? 'Running total curve' : 'Per-period collections'}
+              </Text>
+              <View style={styles.fsModeToggle}>
+                {(['cumulative', 'daily'] as const).map((m) => (
+                  <TouchableOpacity
+                    key={m}
+                    onPress={() => setChartMode(m)}
+                    activeOpacity={0.75}
+                    style={[
+                      styles.fsModePill,
+                      chartMode === m && {
+                        backgroundColor: isDark ? '#FFFFFF' : '#111315',
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.fsModePillText,
+                        {
+                          color:
+                            chartMode === m
+                              ? isDark
+                                ? '#08080A'
+                                : '#FFFFFF'
+                              : isDark
+                              ? 'rgba(235,235,245,0.58)'
+                              : colors.textMuted,
+                        },
+                      ]}
+                    >
+                      {m === 'cumulative' ? 'Cumulative' : 'Daily'}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </View>
+
+            <View style={{ marginTop: 14 }}>
+              <InteractiveSplineChart
+                data={data}
+                height={270}
+                isDark={isDark}
+                cumulative={chartMode === 'cumulative'}
+                showAxisLabels
+                showGridLines
+                animKey={`fs_${range}_${chartMode}`}
+                onScrub={(pt) => setScrubPoint(pt)}
+              />
+            </View>
+          </View>
+
+          {/* Bottom glass summary stats */}
+          <View style={styles.fsStatsRow}>
+            <View
+              style={[
+                styles.fsStatCard,
+                {
+                  backgroundColor: isDark
+                    ? 'rgba(16, 14, 22, 0.62)'
+                    : 'rgba(255, 255, 255, 0.78)',
+                  borderColor: isDark
+                    ? 'rgba(255, 255, 255, 0.12)'
+                    : 'rgba(17, 19, 21, 0.08)',
+                },
+              ]}
+            >
+              <Text style={[styles.sheetMicro, { color: isDark ? 'rgba(235,235,245,0.52)' : colors.textMuted }]}>
+                Average
+              </Text>
+              <Text
+                style={[
+                  styles.sheetMiniVal,
+                  typography.tabular,
+                  { color: isDark ? '#FFFFFF' : '#111315' },
+                ]}
+              >
+                {formatCurrency(animatedAvg, currencySymbol)}
+              </Text>
+            </View>
+
+            <View
+              style={[
+                styles.fsStatCard,
+                {
+                  backgroundColor: isDark
+                    ? 'rgba(16, 14, 22, 0.62)'
+                    : 'rgba(255, 255, 255, 0.78)',
+                  borderColor: isDark
+                    ? 'rgba(255, 255, 255, 0.12)'
+                    : 'rgba(17, 19, 21, 0.08)',
+                },
+              ]}
+            >
+              <Text style={[styles.sheetMicro, { color: isDark ? 'rgba(235,235,245,0.52)' : colors.textMuted }]}>
+                Peak ({peak.label})
+              </Text>
+              <Text
+                style={[
+                  styles.sheetMiniVal,
+                  typography.tabular,
+                  { color: isDark ? '#FFFFFF' : '#111315' },
+                ]}
+              >
+                {formatCurrency(animatedPeak, currencySymbol)}
+              </Text>
+            </View>
+          </View>
+        </Animated.View>
+      </Animated.View>
+    </Modal>
   );
 };
 
 /**
- * Left Bento Tile — Sapphire / cobalt corner bloom with animated count-up & waveform bars.
+ * Left Bento Tile — Sapphire / cobalt corner bloom with silky animated count-up & waveform bars.
  */
 export const WaveStatTile: React.FC<{
   label: string;
@@ -565,18 +901,18 @@ export const WaveStatTile: React.FC<{
   isDark?: boolean;
   onPress?: () => void;
 }> = ({ label, amount, sublabel, currencySymbol, data, isDark = true, onPress }) => {
-  const animatedAmt = useCountUp(amount, 360);
+  const animatedAmt = useCountUp(amount, 640);
   const scaleAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
     scaleAnim.setValue(0);
     Animated.timing(scaleAnim, {
       toValue: 1,
-      duration: 360,
+      duration: 620,
       easing: Easing.out(Easing.cubic),
       useNativeDriver: false,
     }).start();
-  }, [amount]);
+  }, [amount, data.length]);
 
   const bars: number[] = [];
   const src = data.length > 0 ? data.map((d) => d.amount) : [1, 2, 1, 3, 2, 4, 3];
@@ -662,7 +998,6 @@ export const WaveStatTile: React.FC<{
         </Text>
       </View>
 
-      {/* Animated micro waveform bars */}
       <View style={styles.waveRow}>
         {bars.map((r, idx) => {
           const targetH = Math.round(6 + r * 22);
@@ -695,7 +1030,8 @@ export const WaveStatTile: React.FC<{
 };
 
 /**
- * Right Bento Tile — Burnt amber / ember corner bloom with animated SVG arc gauge.
+ * Right Bento Tile — Burnt amber / ember corner bloom with smooth animated SVG arc gauge.
+ * Drives strokeDashoffset cleanly via requestAnimationFrame (60fps on Android & iOS!).
  */
 export const ArcGaugeTile: React.FC<{
   label: string;
@@ -705,29 +1041,14 @@ export const ArcGaugeTile: React.FC<{
   onPress?: () => void;
 }> = ({ label, percentage, sublabel, isDark = true, onPress }) => {
   const clamped = Math.max(0, Math.min(100, percentage));
-  const animatedPct = useCountUp(clamped, 380);
-  const progressAnim = useRef(new Animated.Value(0)).current;
+  const animatedPct = useCountUp(clamped, 660);
 
   const size = 78;
   const stroke = 5.5;
   const r = (size - stroke) / 2;
   const circ = 2 * Math.PI * r;
   const sweep = circ * 0.78;
-
-  useEffect(() => {
-    progressAnim.setValue(0);
-    Animated.timing(progressAnim, {
-      toValue: clamped / 100,
-      duration: 380,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: false,
-    }).start();
-  }, [clamped]);
-
-  const strokeDashoffset = progressAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [sweep, 0],
-  });
+  const arcOffset = sweep * (1 - animatedPct / 100);
 
   return (
     <TouchableOpacity
@@ -792,7 +1113,7 @@ export const ArcGaugeTile: React.FC<{
             strokeDasharray={`${sweep} ${circ}`}
             transform={`rotate(130 ${size / 2} ${size / 2})`}
           />
-          <AnimatedCircle
+          <Circle
             cx={size / 2}
             cy={size / 2}
             r={r}
@@ -801,7 +1122,7 @@ export const ArcGaugeTile: React.FC<{
             strokeLinecap="round"
             fill="none"
             strokeDasharray={`${sweep} ${circ}`}
-            strokeDashoffset={strokeDashoffset}
+            strokeDashoffset={arcOffset}
             transform={`rotate(130 ${size / 2} ${size / 2})`}
           />
         </Svg>
@@ -831,7 +1152,7 @@ export const ArcGaugeTile: React.FC<{
 };
 
 /**
- * Animated horizontal goal rail with luminous thumb node.
+ * Animated horizontal goal rail with velvety count-up & luminous thumb node.
  */
 export const GoalTrackCard: React.FC<{
   label: string;
@@ -841,23 +1162,8 @@ export const GoalTrackCard: React.FC<{
   isDark?: boolean;
 }> = ({ label, current, target, currencySymbol, isDark = true }) => {
   const pct = target > 0 ? Math.max(0, Math.min(100, (current / target) * 100)) : 0;
-  const animatedCurrent = useCountUp(current, 360);
-  const railAnim = useRef(new Animated.Value(0)).current;
-
-  useEffect(() => {
-    railAnim.setValue(0);
-    Animated.timing(railAnim, {
-      toValue: pct,
-      duration: 380,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: false,
-    }).start();
-  }, [pct]);
-
-  const widthPct = railAnim.interpolate({
-    inputRange: [0, 100],
-    outputRange: ['0%', '100%'],
-  });
+  const animatedCurrent = useCountUp(current, 660);
+  const animatedPct = useCountUp(pct, 660);
 
   return (
     <View
@@ -910,22 +1216,22 @@ export const GoalTrackCard: React.FC<{
             },
           ]}
         />
-        <Animated.View
+        <View
           style={[
             styles.railFill,
             {
-              width: widthPct,
+              width: `${animatedPct}%`,
               backgroundColor: isDark ? '#FFFFFF' : '#111315',
             },
           ]}
         />
-        <Animated.View
+        <View
           style={[
             styles.thumbGlow,
             {
-              left: widthPct,
+              left: `${animatedPct}%`,
               backgroundColor: isDark
-                ? 'rgba(255,255,255,0.20)'
+                ? 'rgba(255,255,255,0.22)'
                 : 'rgba(17,19,21,0.14)',
             },
           ]}
@@ -936,7 +1242,7 @@ export const GoalTrackCard: React.FC<{
               { backgroundColor: isDark ? '#FFFFFF' : '#111315' },
             ]}
           />
-        </Animated.View>
+        </View>
       </View>
     </View>
   );
@@ -1047,39 +1353,114 @@ const styles = StyleSheet.create({
   axisRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    marginTop: 6,
-    paddingHorizontal: 4,
+    marginTop: 8,
+    paddingHorizontal: 6,
   },
   axisLabel: {
-    fontSize: 11,
+    fontSize: 11.5,
     fontWeight: '500',
   },
-  sheetStatTop: {
-    gap: 2,
+  fsRoot: {
+    flex: 1,
   },
-  sheetMicro: {
+  fsInner: {
+    flex: 1,
+    paddingHorizontal: spacing.xl,
+    gap: 18,
+    maxWidth: 560,
+    width: '100%',
+    alignSelf: 'center',
+  },
+  fsHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  fsTitle: {
+    fontSize: 24,
+    fontWeight: '700',
+    letterSpacing: -0.5,
+  },
+  fsSubtitle: {
+    fontSize: 13,
+    marginTop: 2,
+  },
+  fsCloseBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  fsMetricBlock: {
+    gap: 4,
+    marginTop: 6,
+  },
+  fsMetricLabel: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
+  },
+  fsMetricNumber: {
+    fontSize: 44,
+    fontWeight: '700',
+    letterSpacing: -1.6,
+  },
+  fsChartCard: {
+    borderRadius: radius.xl,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 16,
+    marginTop: 4,
+  },
+  fsModeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  fsModeHint: {
     fontSize: 12,
     fontWeight: '500',
-    color: colors.textMuted,
+  },
+  fsModeToggle: {
+    flexDirection: 'row',
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderRadius: radius.pill,
+    padding: 3,
+    gap: 2,
+  },
+  fsModePill: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radius.pill,
+  },
+  fsModePillText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  fsStatsRow: {
+    flexDirection: 'row',
+    gap: 12,
+    marginTop: 4,
+  },
+  fsStatCard: {
+    flex: 1,
+    borderRadius: radius.lg,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 16,
+  },
+  sheetMicro: {
+    fontSize: 11.5,
+    fontWeight: '600',
     textTransform: 'uppercase',
     letterSpacing: 0.4,
   },
-  sheetHeroVal: {
-    fontSize: 32,
-    fontWeight: '700',
-    color: colors.text,
-    letterSpacing: -1,
-  },
-  sheetMetaGrid: {
-    flexDirection: 'row',
-    gap: 12,
-  },
   sheetMiniVal: {
-    fontSize: 20,
+    fontSize: 22,
     fontWeight: '700',
-    color: colors.text,
-    marginTop: 4,
-    letterSpacing: -0.4,
+    marginTop: 5,
+    letterSpacing: -0.5,
   },
   bentoTile: {
     flex: 1,
