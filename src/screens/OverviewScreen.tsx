@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ScrollView,
   StyleSheet,
@@ -22,8 +22,11 @@ import { HairlineCard, SectionLabel, ThinBar } from '../components/MinimalPrimit
 import { BrandMark } from '../components/BrandMark';
 import {
   ArcGaugeTile,
+  ChartRange,
+  DailyBarPoint,
   GoalTrackCard,
   HeroSplineCard,
+  RevenueChartSheet,
   WaveStatTile,
 } from '../components/AnalyticsCharts';
 
@@ -59,6 +62,9 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
     isAdmin,
     can,
   } = useCRM();
+
+  const [chartSheetOpen, setChartSheetOpen] = useState(false);
+  const [chartRange, setChartRange] = useState<ChartRange>('7d');
 
   const today = getTodayISO();
   const tomorrow = addDaysISO(1);
@@ -130,18 +136,82 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
     const source = isAdmin
       ? payments
       : payments.filter((p) => p.collectorId === activeCollector?.id);
-    const out: { label: string; amount: number; isToday: boolean }[] = [];
+    const out: DailyBarPoint[] = [];
     for (let offset = -6; offset <= 0; offset += 1) {
       const iso = addDaysISO(offset);
       const d = new Date(`${iso}T00:00:00`);
       const label = d.toLocaleDateString('en-IN', { weekday: 'short' }).slice(0, 3);
+      const fullLabel = d.toLocaleDateString('en-IN', {
+        weekday: 'short',
+        day: 'numeric',
+        month: 'short',
+      });
       const amount = source
         .filter((p) => p.date === iso)
         .reduce((sum, p) => sum + p.amount, 0);
-      out.push({ label, amount, isToday: offset === 0 });
+      out.push({ label, fullLabel, amount, isToday: offset === 0 });
     }
     return out;
   }, [isAdmin, payments, activeCollector]);
+
+  // Multi-range time series for the expandable chart sheet (7D / 30D / 3M / 12M)
+  const rangedSeries = useMemo<DailyBarPoint[]>(() => {
+    const source = isAdmin
+      ? payments
+      : payments.filter((p) => p.collectorId === activeCollector?.id);
+
+    if (chartRange === '7d') return weeklySeries;
+
+    if (chartRange === '30d') {
+      const out: DailyBarPoint[] = [];
+      for (let offset = -29; offset <= 0; offset += 1) {
+        const iso = addDaysISO(offset);
+        const d = new Date(`${iso}T00:00:00`);
+        const label = d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+        const amount = source
+          .filter((p) => p.date === iso)
+          .reduce((sum, p) => sum + p.amount, 0);
+        out.push({ label, fullLabel: label, amount, isToday: offset === 0 });
+      }
+      return out;
+    }
+
+    if (chartRange === '3m') {
+      // 12 weekly buckets (~90 days)
+      const out: DailyBarPoint[] = [];
+      for (let w = 11; w >= 0; w -= 1) {
+        const startIso = addDaysISO(-(w * 7 + 6));
+        const endIso = addDaysISO(-(w * 7));
+        const endDate = new Date(`${endIso}T00:00:00`);
+        const label = endDate.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+        const amount = source
+          .filter((p) => p.date >= startIso && p.date <= endIso)
+          .reduce((sum, p) => sum + p.amount, 0);
+        out.push({
+          label,
+          fullLabel: `Week ending ${label}`,
+          amount,
+          isToday: w === 0,
+        });
+      }
+      return out;
+    }
+
+    // 12m: 12 monthly buckets
+    const out: DailyBarPoint[] = [];
+    const now = new Date();
+    for (let m = 11; m >= 0; m -= 1) {
+      const dt = new Date(now.getFullYear(), now.getMonth() - m, 1);
+      const ym = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+      const label = dt.toLocaleDateString('en-IN', { month: 'short' });
+      const fullLabel = dt.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+      const amount = source
+        .filter((p) => p.date.startsWith(ym))
+        .reduce((sum, p) => sum + p.amount, 0);
+      out.push({ label, fullLabel, amount, isToday: m === 0 });
+    }
+    return out;
+  }, [chartRange, isAdmin, payments, activeCollector, weeklySeries]);
 
   const collectorRows = useMemo(() => {
     const list = isAdmin
@@ -223,7 +293,7 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
         </TouchableOpacity>
       </View>
 
-      {/* 1. Signature Hero Spline Card (Plum/Orchid Ambient Glow) */}
+      {/* 1. Signature Hero Spline Card (scrubbable + tap to expand 7D/30D/3M/12M sheet) */}
       <HeroSplineCard
         title={isAdmin || can('view_revenue') ? 'Monthly Collected' : 'My Collections'}
         amount={stats.collected}
@@ -232,14 +302,26 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
         currencySymbol={settings.currencySymbol}
         data={weeklySeries}
         isDark={isDark}
-        onPress={() => onJumpToCustomers('paid')}
+        onPress={() => setChartSheetOpen(true)}
+      />
+
+      {/* Expandable interactive Revenue Chart Sheet (80% -> Full Screen) */}
+      <RevenueChartSheet
+        visible={chartSheetOpen}
+        onClose={() => setChartSheetOpen(false)}
+        range={chartRange}
+        onChangeRange={setChartRange}
+        data={rangedSeries}
+        currencySymbol={settings.currencySymbol}
+        isDark={isDark}
       />
 
       {/* 2. Signature Dual Ambient-Glow Bento Tiles */}
       <View style={styles.bentoRow}>
         <WaveStatTile
           label="Online"
-          value={formatCurrency(stats.online, settings.currencySymbol)}
+          amount={stats.online}
+          currencySymbol={settings.currencySymbol}
           sublabel={`Cash ${formatCurrency(stats.offline, settings.currencySymbol)}`}
           data={weeklySeries}
           isDark={isDark}

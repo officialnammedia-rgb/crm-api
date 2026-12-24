@@ -1,6 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Easing,
   Platform,
   StyleSheet,
   Text,
@@ -44,6 +46,92 @@ import { ToastBar } from './src/components/MinimalPrimitives';
 
 type TabKey = 'overview' | 'customers' | 'team' | 'more';
 
+/**
+ * Cross-fading dock icon with soft diffused glow (never hard-swapped).
+ * Tuned to 200ms per Doherty Threshold (<400ms perceived instant response).
+ */
+const CrossFadeDockItem: React.FC<{
+  icon: keyof typeof Feather.glyphMap;
+  label: string;
+  active: boolean;
+  isDark: boolean;
+  onPress: () => void;
+}> = ({ icon, label, active, isDark, onPress }) => {
+  const anim = useRef(new Animated.Value(active ? 1 : 0)).current;
+
+  useEffect(() => {
+    Animated.timing(anim, {
+      toValue: active ? 1 : 0,
+      duration: 210,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [active]);
+
+  const activeScale = anim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.88, 1.04],
+  });
+  const inactiveOpacity = anim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [1, 0],
+  });
+
+  return (
+    <TouchableOpacity
+      onPress={onPress}
+      style={styles.dockItem}
+      activeOpacity={0.78}
+      accessibilityLabel={label}
+      accessibilityRole="tab"
+      accessibilityState={{ selected: active }}
+    >
+      {/* Cross-fading soft translucent pill halo */}
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          styles.dockHalo,
+          {
+            opacity: anim,
+            transform: [{ scale: activeScale }],
+            backgroundColor: isDark
+              ? 'rgba(255, 255, 255, 0.14)'
+              : 'rgba(17, 19, 21, 0.09)',
+            borderColor: isDark
+              ? 'rgba(255, 255, 255, 0.16)'
+              : 'rgba(17, 19, 21, 0.08)',
+          },
+        ]}
+      />
+      {/* Inactive layer fading out */}
+      <Animated.View
+        pointerEvents="none"
+        style={[styles.dockIconLayer, { opacity: inactiveOpacity }]}
+      >
+        <Feather
+          name={icon}
+          size={19}
+          color={isDark ? 'rgba(245,245,247,0.44)' : 'rgba(17,19,21,0.42)'}
+        />
+      </Animated.View>
+      {/* Active layer fading in with gentle scale */}
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          styles.dockIconLayer,
+          { opacity: anim, transform: [{ scale: activeScale }] },
+        ]}
+      >
+        <Feather
+          name={icon}
+          size={19}
+          color={isDark ? '#FFFFFF' : '#111315'}
+        />
+      </Animated.View>
+    </TouchableOpacity>
+  );
+};
+
 function AppShell() {
   const insets = useSafeAreaInsets();
   const { isDark, palette } = useTheme();
@@ -66,6 +154,29 @@ function AppShell() {
 
   const [tab, setTab] = useState<TabKey>('overview');
   const [customerFilter, setCustomerFilter] = useState<CustomerFilter>('all');
+
+  // Doherty-threshold screen fade + subtle settle transition (220ms)
+  const screenOpacity = useRef(new Animated.Value(1)).current;
+  const screenShift = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    screenOpacity.setValue(0);
+    screenShift.setValue(8);
+    Animated.parallel([
+      Animated.timing(screenOpacity, {
+        toValue: 1,
+        duration: 220,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(screenShift, {
+        toValue: 0,
+        duration: 220,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [tab]);
 
   const [addCustomerOpen, setAddCustomerOpen] = useState(false);
   const [editingCustomerId, setEditingCustomerId] = useState<string | null>(null);
@@ -214,8 +325,16 @@ function AppShell() {
           </View>
         ) : null}
 
-        {/* Active Screen */}
-        <View style={styles.screenArea}>
+        {/* Active Screen with smooth 220ms fade-in + settle transition */}
+        <Animated.View
+          style={[
+            styles.screenArea,
+            {
+              opacity: screenOpacity,
+              transform: [{ translateY: screenShift }],
+            },
+          ]}
+        >
           {tab === 'overview' ? (
             <OverviewScreen
               onJumpToCustomers={jumpToCustomers}
@@ -264,16 +383,16 @@ function AppShell() {
               onOpenSecurity={() => setSecurityOpen(true)}
             />
           ) : null}
-        </View>
+        </Animated.View>
 
-        {/* Signature Floating Glassmorphic Pill Bottom Dock */}
+        {/* Floating Pill Dock with Cross-Fading Icons & Soft Halo */}
         <View pointerEvents="box-none" style={[styles.dockAnchor, { bottom: dockBottom }]}>
           <View
             style={[
               styles.floatingDock,
               {
                 backgroundColor: isDark
-                  ? 'rgba(20, 20, 25, 0.92)'
+                  ? 'rgba(18, 19, 25, 0.90)'
                   : 'rgba(255, 255, 255, 0.92)',
                 borderColor: isDark
                   ? 'rgba(255, 255, 255, 0.14)'
@@ -281,39 +400,16 @@ function AppShell() {
               },
             ]}
           >
-            {tabs.map((t) => {
-              const active = tab === t.key;
-              return (
-                <TouchableOpacity
-                  key={t.key}
-                  onPress={() => setTab(t.key)}
-                  style={[
-                    styles.dockItem,
-                    active && {
-                      backgroundColor: isDark
-                        ? 'rgba(255, 255, 255, 0.12)'
-                        : 'rgba(17, 19, 21, 0.08)',
-                    },
-                  ]}
-                  activeOpacity={0.76}
-                  accessibilityLabel={t.label}
-                >
-                  <Feather
-                    name={t.icon}
-                    size={19}
-                    color={
-                      active
-                        ? isDark
-                          ? '#FFFFFF'
-                          : '#111315'
-                        : isDark
-                        ? 'rgba(245,245,247,0.46)'
-                        : 'rgba(17,19,21,0.42)'
-                    }
-                  />
-                </TouchableOpacity>
-              );
-            })}
+            {tabs.map((t) => (
+              <CrossFadeDockItem
+                key={t.key}
+                icon={t.icon}
+                label={t.label}
+                active={tab === t.key}
+                isDark={isDark}
+                onPress={() => setTab(t.key)}
+              />
+            ))}
           </View>
         </View>
 
@@ -567,6 +663,20 @@ const styles = StyleSheet.create({
     flex: 1,
     height: 44,
     borderRadius: radius.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dockHalo: {
+    position: 'absolute',
+    top: 0,
+    right: 2,
+    bottom: 0,
+    left: 2,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  dockIconLayer: {
+    position: 'absolute',
     alignItems: 'center',
     justifyContent: 'center',
   },
