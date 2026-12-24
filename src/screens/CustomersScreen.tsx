@@ -55,7 +55,6 @@ export const CustomersScreen: React.FC<CustomersScreenProps> = ({
   const [areaFilter, setAreaFilter] = useState<string>('all');
   const [collectorFilter, setCollectorFilter] = useState<string>('all');
   const [showFiltersPanel, setShowFiltersPanel] = useState(false);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
 
   const today = getTodayISO();
   const tomorrow = addDaysISO(1);
@@ -163,55 +162,14 @@ export const CustomersScreen: React.FC<CustomersScreenProps> = ({
     { key: 'paid', label: 'Paid', dot: colors.paidDot },
   ];
 
-  const renderItem = ({ item, index }: { item: Customer; index: number }) => {
-    const plan = getPlan(item.planId);
-    return (
-      <CustomerRow
-        customer={item}
-        planName={plan?.name ?? 'Plan'}
-        planMonthlyPrice={plan?.price ?? item.monthlyAmount}
-        areaName={getArea(item.areaId)?.name ?? 'Zone'}
-        collectorName={getCollector(item.collectorId)?.name ?? 'Unassigned'}
-        currencySymbol={settings.currencySymbol}
-        expanded={expandedId === item.id}
-        onToggleExpand={() =>
-          setExpandedId((curr) => (curr === item.id ? null : item.id))
-        }
-        onOpenDetail={() => onOpenCustomer(item.id)}
-        onMarkPaid={(mode, opts) => {
-          const bill = markCustomerPaid(item.id, mode, {
-            onOpenBill,
-            amountOverride: opts?.amountOverride,
-            termMonthsOverride: opts?.termMonthsOverride,
-          });
-          if (bill) setExpandedId(null);
-        }}
-      onMarkUnpaid={() => {
-        if (markCustomerUnpaid(item.id)) setExpandedId(null);
-      }}
+  const renderItem = ({ item, index }: { item: Customer; index: number }) => (
+    <CustomerRow
+      customer={item}
+      onOpenDetail={() => onOpenCustomer(item.id)}
       onQuickCheck={() => toggleCustomerQuick(item.id)}
-      onSendBillWA={() => {
-        if (item.latestBillId) onOpenBill(item.latestBillId);
-      }}
-      onOpenBill={() => {
-        if (item.latestBillId) onOpenBill(item.latestBillId);
-      }}
-      onSendFollowUpWA={() => {
-        sendFollowUpOnWhatsApp(item.id, false);
-        setExpandedId(null);
-      }}
-      onOpenQr={() => {
-        onOpenQr(item.id);
-        setExpandedId(null);
-      }}
-        canOffline={can('collect_offline')}
-        canOnline={can('collect_online')}
-        canUndo={can('undo_payment')}
-        canFollowUp={can('manage_followups')}
-        isLast={index === filtered.length - 1}
-      />
-    );
-  };
+      isLast={index === filtered.length - 1}
+    />
+  );
 
   return (
     <View style={styles.container}>
@@ -298,10 +256,7 @@ export const CustomersScreen: React.FC<CustomersScreenProps> = ({
               count={counts[f.key]}
               dotColor={f.dot}
               active={activeFilter === f.key}
-              onPress={() => {
-                onChangeFilter(f.key);
-                setExpandedId(null);
-              }}
+              onPress={() => onChangeFilter(f.key)}
             />
           ))}
         </ScrollView>
@@ -394,14 +349,7 @@ export const CustomersScreen: React.FC<CustomersScreenProps> = ({
         </View>
       ) : null}
 
-      {/* Minimal inline caption */}
-      <View style={styles.hintRow}>
-        <Text style={styles.hintText}>
-          Tap User ID for quick actions · Tap circle to mark paid & bill
-        </Text>
-      </View>
-
-      {/* Aligned List */}
+      {/* Calm, breathable customer list (names + green tick only) */}
       <View style={styles.listCardWrap}>
         <FlatList
           data={filtered}
@@ -454,33 +402,33 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.md,
-    paddingBottom: spacing.sm,
+    paddingHorizontal: spacing.xl,
+    paddingTop: spacing.lg,
+    paddingBottom: spacing.md,
   },
   title: {
-    fontSize: 22,
+    fontSize: 28,
     fontWeight: '700',
     color: colors.text,
-    letterSpacing: -0.5,
+    letterSpacing: -0.6,
   },
   subtitle: {
-    fontSize: 12.5,
+    fontSize: 13.5,
     color: colors.textMuted,
-    marginTop: 1,
+    marginTop: 2,
   },
   headerRight: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 10,
   },
   iconBtn: {
-    width: 34,
-    height: 34,
+    width: 38,
+    height: 38,
     borderRadius: radius.pill,
     backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderStrong,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -492,69 +440,69 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: -3,
     right: -3,
-    width: 15,
-    height: 15,
+    width: 16,
+    height: 16,
     borderRadius: 8,
-    backgroundColor: colors.accent,
+    backgroundColor: colors.emerald,
     alignItems: 'center',
     justifyContent: 'center',
   },
   filterBadgeText: {
     fontSize: 9.5,
     fontWeight: '700',
-    color: colors.textInverse,
+    color: '#000000',
   },
   addBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    height: 34,
-    paddingHorizontal: 13,
+    gap: 5,
+    height: 38,
+    paddingHorizontal: 15,
     borderRadius: radius.pill,
-    backgroundColor: colors.accent,
+    backgroundColor: colors.text,
   },
   addBtnText: {
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '600',
     color: colors.textInverse,
   },
   searchWrap: {
-    paddingHorizontal: spacing.lg,
-    paddingBottom: spacing.sm,
+    paddingHorizontal: spacing.xl,
+    paddingBottom: spacing.md,
   },
   searchBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 9,
     backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderStrong,
     borderRadius: radius.md,
-    paddingHorizontal: 12,
-    height: 40,
+    paddingHorizontal: 14,
+    height: 44,
   },
   searchInput: {
     flex: 1,
-    fontSize: 14,
+    fontSize: 15,
     color: colors.text,
     paddingVertical: 0,
   },
   chipsWrap: {
-    paddingBottom: spacing.sm,
+    paddingBottom: spacing.lg,
   },
   chipsRow: {
-    paddingHorizontal: spacing.lg,
-    gap: 7,
+    paddingHorizontal: spacing.xl,
+    gap: 8,
   },
   filterTray: {
-    marginHorizontal: spacing.lg,
-    marginBottom: spacing.sm,
-    padding: spacing.md,
+    marginHorizontal: spacing.xl,
+    marginBottom: spacing.md,
+    padding: spacing.lg,
     backgroundColor: colors.surface,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-    gap: 10,
+    borderRadius: radius.lg,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderStrong,
+    gap: 12,
   },
   trayGroup: {
     gap: 5,
@@ -595,13 +543,13 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   listContent: {
-    marginHorizontal: spacing.lg,
+    marginHorizontal: spacing.xl,
     marginTop: 2,
-    marginBottom: 106,
+    marginBottom: 112,
     backgroundColor: colors.surface,
     borderRadius: radius.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderStrong,
     overflow: 'hidden',
   },
 });

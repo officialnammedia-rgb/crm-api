@@ -152,7 +152,9 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
       visible={Boolean(customerId)}
       onClose={onClose}
       title={customer.name}
-      subtitle={`${customer.userId} · ${plan?.name ?? 'Plan'} · ${area?.name ?? 'Zone'}`}
+      subtitle={`${customer.userId} · ${plan?.name ?? 'Plan'}`}
+      initialHeightRatio={0.8}
+      allowExpandFull
       headerRight={
         can('edit_customer') ? (
           <TouchableOpacity
@@ -162,12 +164,51 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
             }}
             style={styles.editIconBtn}
             activeOpacity={0.7}
+            accessibilityLabel="Edit customer"
           >
             <Feather name="edit-2" size={14} color={colors.textSecondary} />
           </TouchableOpacity>
         ) : null
       }
     >
+      {/* Calm Apple summary strip: Username · Plan · Amount Paid · Green Tick */}
+      <HairlineCard padded={false}>
+        <View style={styles.summaryStrip}>
+          <View style={{ flex: 1, gap: 4 }}>
+            <Text style={styles.summaryUserId}>{customer.userId}</Text>
+            <Text style={styles.summaryPlan} numberOfLines={1}>
+              {plan ? `${plan.name} · ${plan.speedMbps} Mbps` : 'Broadband plan'}
+            </Text>
+          </View>
+
+          <View style={{ alignItems: 'flex-end', gap: 4 }}>
+            <Text style={[styles.summaryAmount, typography.tabular]}>
+              {formatCurrency(customer.monthlyAmount, settings.currencySymbol)}
+            </Text>
+            <View
+              style={[
+                styles.summaryStatusRow,
+                { backgroundColor: isPaid ? colors.paidBg : colors.unpaidBg },
+              ]}
+            >
+              {isPaid ? (
+                <Feather name="check" size={12} color={colors.paidText} />
+              ) : null}
+              <Text
+                style={[
+                  styles.summaryStatusText,
+                  { color: isPaid ? colors.paidText : colors.unpaidText },
+                ]}
+              >
+                {isPaid
+                  ? 'Paid'
+                  : formatDueLabel(customer.dueDate, customer.status)}
+              </Text>
+            </View>
+          </View>
+        </View>
+      </HairlineCard>
+
       <SegmentedTabs<DetailTab>
         value={tab}
         onChange={setTab}
@@ -764,12 +805,12 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
   },
   modeBtnOfflineActive: {
-    backgroundColor: colors.accent,
-    borderColor: colors.accent,
+    backgroundColor: colors.emerald,
+    borderColor: colors.emerald,
   },
   modeBtnOnlineActive: {
-    backgroundColor: colors.advanceText,
-    borderColor: colors.advanceText,
+    backgroundColor: colors.sapphire,
+    borderColor: colors.sapphire,
   },
   modeBtnText: {
     fontSize: 12.5,
@@ -803,18 +844,55 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 8,
   },
+  summaryStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 16,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: 16,
+  },
+  summaryUserId: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: colors.textMuted,
+    letterSpacing: 0.3,
+  },
+  summaryPlan: {
+    fontSize: 15.5,
+    fontWeight: '600',
+    color: colors.text,
+  },
+  summaryAmount: {
+    fontSize: 20,
+    fontWeight: '700',
+    color: colors.text,
+    letterSpacing: -0.4,
+  },
+  summaryStatusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: radius.pill,
+  },
+  summaryStatusText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
   waPrimaryBtn: {
     flex: 1.35,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 7,
-    height: 42,
+    height: 44,
     borderRadius: radius.md,
-    backgroundColor: colors.accent,
+    backgroundColor: colors.text,
   },
   waPrimaryText: {
-    fontSize: 13.5,
+    fontSize: 14,
     fontWeight: '600',
     color: colors.textInverse,
   },

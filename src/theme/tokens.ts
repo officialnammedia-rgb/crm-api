@@ -11,13 +11,13 @@ export const DARK_COLORS = {
   border: 'rgba(255, 255, 255, 0.08)',
   borderStrong: 'rgba(255, 255, 255, 0.16)',
 
-  // Crisp Apple SF-style typography
+  // Crisp Apple SF-style typography (true Apple dark-mode neutrals)
   text: '#F5F5F7',
-  textSecondary: 'rgba(245, 245, 247, 0.68)',
-  textMuted: 'rgba(245, 245, 247, 0.44)',
+  textSecondary: 'rgba(235, 235, 245, 0.64)',
+  textMuted: 'rgba(235, 235, 245, 0.42)',
   textInverse: '#08080A',
 
-  // Signature Obsidian accents (plum orchid, sapphire, ember, emerald)
+  // Signature accents (Apple HIG system green = paid, clean monochrome/orchid reserved sparingly)
   accent: '#E07AB2',
   accentHover: '#EC93C4',
   accentSoft: 'rgba(224, 122, 178, 0.14)',
@@ -27,24 +27,24 @@ export const DARK_COLORS = {
   orchid: '#C84B93',
   sapphire: '#4D7CFE',
   ember: '#EA6A2C',
-  emerald: '#34D399',
+  emerald: '#30D158',
 
-  // Semantic tones (calm, luminous on dark obsidian)
-  paidText: '#6EE7B7',
-  paidBg: 'rgba(52, 211, 153, 0.13)',
-  paidDot: '#34D399',
+  // Semantic tones (Apple HIG dark-mode system colors)
+  paidText: '#30D158',
+  paidBg: 'rgba(48, 209, 88, 0.14)',
+  paidDot: '#30D158',
 
-  dueText: '#FDBA74',
-  dueBg: 'rgba(234, 106, 44, 0.14)',
-  dueDot: '#FB923C',
+  dueText: '#FF9F0A',
+  dueBg: 'rgba(255, 159, 10, 0.14)',
+  dueDot: '#FF9F0A',
 
-  unpaidText: '#FCA5A5',
-  unpaidBg: 'rgba(248, 113, 113, 0.14)',
-  unpaidDot: '#F87171',
+  unpaidText: '#FF453A',
+  unpaidBg: 'rgba(255, 69, 58, 0.14)',
+  unpaidDot: '#FF453A',
 
-  advanceText: '#93C5FD',
-  advanceBg: 'rgba(77, 124, 254, 0.14)',
-  advanceDot: '#60A5FA',
+  advanceText: '#64D2FF',
+  advanceBg: 'rgba(100, 210, 255, 0.14)',
+  advanceDot: '#64D2FF',
 
   offlineText: '#D6D3CD',
   offlineBg: 'rgba(255, 255, 255, 0.08)',
@@ -76,19 +76,19 @@ export const LIGHT_COLORS: typeof DARK_COLORS = {
   orchid: '#C84B93',
   sapphire: '#2563EB',
   ember: '#EA580C',
-  emerald: '#059669',
+  emerald: '#34C759',
 
-  paidText: '#047857',
-  paidBg: 'rgba(5, 150, 105, 0.10)',
-  paidDot: '#10B981',
+  paidText: '#248A3D',
+  paidBg: 'rgba(52, 199, 89, 0.12)',
+  paidDot: '#34C759',
 
-  dueText: '#C2410C',
-  dueBg: 'rgba(234, 88, 12, 0.10)',
-  dueDot: '#EA580C',
+  dueText: '#C93400',
+  dueBg: 'rgba(255, 149, 0, 0.12)',
+  dueDot: '#FF9500',
 
-  unpaidText: '#B91C1C',
-  unpaidBg: 'rgba(220, 38, 38, 0.10)',
-  unpaidDot: '#DC2626',
+  unpaidText: '#D70015',
+  unpaidBg: 'rgba(255, 59, 48, 0.10)',
+  unpaidDot: '#FF3B30',
 
   advanceText: '#1D4ED8',
   advanceBg: 'rgba(37, 99, 235, 0.10)',

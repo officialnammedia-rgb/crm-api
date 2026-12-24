@@ -1,6 +1,10 @@
-import React from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Animated,
+  Dimensions,
+  KeyboardAvoidingView,
   Modal,
+  PanResponder,
   Platform,
   Pressable,
   ScrollView,
@@ -10,7 +14,6 @@ import {
   TouchableOpacity,
   View,
   ViewStyle,
-  KeyboardAvoidingView,
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -61,7 +64,7 @@ export const ThinBar: React.FC<{
   height?: number;
 }> = ({
   progress,
-  color = colors.accent,
+  color = colors.emerald,
   trackColor = colors.surfaceMuted,
   height = 5,
 }) => (
@@ -113,7 +116,7 @@ export const PillChip: React.FC<{
     <Text
       style={[
         styles.chipText,
-        compact && { fontSize: 12 },
+        compact && { fontSize: 12.5 },
         active && styles.chipTextActive,
       ]}
       numberOfLines={1}
@@ -143,9 +146,9 @@ export const MinimalSwitch: React.FC<{
     value={value}
     onValueChange={onValueChange}
     disabled={disabled}
-    trackColor={{ false: '#2A2C34', true: colors.emerald }}
+    trackColor={{ false: '#2C2C2E', true: colors.emerald }}
     thumbColor="#FFFFFF"
-    ios_backgroundColor="#2A2C34"
+    ios_backgroundColor="#2C2C2E"
   />
 );
 
@@ -158,7 +161,7 @@ export const EmptyState: React.FC<{
 }> = ({ icon, title, subtitle, actionLabel, onAction }) => (
   <View style={styles.emptyWrap}>
     <View style={styles.emptyIconBox}>
-      <Feather name={icon} size={18} color={colors.textMuted} />
+      <Feather name={icon} size={20} color={colors.textMuted} />
     </View>
     <Text style={styles.emptyTitle}>{title}</Text>
     {subtitle ? <Text style={styles.emptySubtitle}>{subtitle}</Text> : null}
@@ -174,6 +177,13 @@ export const EmptyState: React.FC<{
   </View>
 );
 
+/**
+ * Apple HIG–inspired draggable Bottom Sheet:
+ * - Slides up to 80% height by default (or maxHeightPct when specified).
+ * - Drag the top grabber/header UP to expand to 100% full screen.
+ * - Drag DOWN to collapse to 80%, or drag past threshold to dismiss cleanly.
+ * - Tap the grabber pill to toggle 80% ↔ Full screen.
+ */
 export const SheetModal: React.FC<{
   visible: boolean;
   onClose: () => void;
@@ -183,6 +193,10 @@ export const SheetModal: React.FC<{
   children: React.ReactNode;
   footer?: React.ReactNode;
   maxHeightPct?: `${number}%`;
+  /** Default detent fraction of window height (Apple-style 0.8 = 80%). */
+  initialHeightRatio?: number;
+  /** Allow dragging up to 100% full screen. */
+  allowExpandFull?: boolean;
 }> = ({
   visible,
   onClose,
@@ -191,53 +205,209 @@ export const SheetModal: React.FC<{
   headerRight,
   children,
   footer,
-  maxHeightPct = '90%',
+  maxHeightPct,
+  initialHeightRatio,
+  allowExpandFull = true,
 }) => {
   const insets = useSafeAreaInsets();
+  const winHeight = Dimensions.get('window').height;
+
+  const parsedRatio = useMemo(() => {
+    if (initialHeightRatio) return initialHeightRatio;
+    if (maxHeightPct) {
+      const n = Number(maxHeightPct.replace('%', ''));
+      if (Number.isFinite(n) && n > 20 && n <= 100) return n / 100;
+    }
+    return 0.8; // Crisp Apple 80% detent
+  }, [initialHeightRatio, maxHeightPct]);
+
+  const defaultHeight = Math.round(winHeight * parsedRatio);
+  const fullHeight = winHeight;
+
+  const heightAnim = useRef(new Animated.Value(defaultHeight)).current;
+  const backdropAnim = useRef(new Animated.Value(0)).current;
+  const isExpandedRef = useRef(false);
+  const dragStartHeightRef = useRef(defaultHeight);
+  const [isFull, setIsFull] = useState(false);
+
+  const animateToHeight = (target: number, onDone?: () => void) => {
+    const full = target >= fullHeight - 24;
+    isExpandedRef.current = full;
+    setIsFull(full);
+    Animated.spring(heightAnim, {
+      toValue: target,
+      damping: 28,
+      stiffness: 290,
+      mass: 0.9,
+      useNativeDriver: false,
+    }).start(({ finished }) => {
+      if (finished && onDone) onDone();
+    });
+  };
+
+  useEffect(() => {
+    if (visible) {
+      isExpandedRef.current = false;
+      setIsFull(false);
+      heightAnim.setValue(0);
+      backdropAnim.setValue(0);
+      Animated.parallel([
+        Animated.spring(heightAnim, {
+          toValue: defaultHeight,
+          damping: 28,
+          stiffness: 280,
+          mass: 0.9,
+          useNativeDriver: false,
+        }),
+        Animated.timing(backdropAnim, {
+          toValue: 1,
+          duration: 240,
+          useNativeDriver: true,
+        }),
+      ]).start();
+    }
+  }, [visible, defaultHeight]);
+
+  const closeAnimated = () => {
+    Animated.parallel([
+      Animated.timing(heightAnim, {
+        toValue: 0,
+        duration: 200,
+        useNativeDriver: false,
+      }),
+      Animated.timing(backdropAnim, {
+        toValue: 0,
+        duration: 180,
+        useNativeDriver: true,
+      }),
+    ]).start(() => onClose());
+  };
+
+  const panResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => false,
+        onMoveShouldSetPanResponder: (_, gesture) =>
+          Math.abs(gesture.dy) > 6 && Math.abs(gesture.dy) > Math.abs(gesture.dx),
+        onPanResponderGrant: () => {
+          dragStartHeightRef.current = isExpandedRef.current
+            ? fullHeight
+            : defaultHeight;
+        },
+        onPanResponderMove: (_, gesture) => {
+          const next = dragStartHeightRef.current - gesture.dy;
+          const maxH = allowExpandFull ? fullHeight : defaultHeight + 24;
+          const clamped = Math.max(80, Math.min(maxH, next));
+          heightAnim.setValue(clamped);
+        },
+        onPanResponderRelease: (_, gesture) => {
+          const current = dragStartHeightRef.current - gesture.dy;
+          const vy = gesture.vy;
+
+          // Strong downward flick -> collapse or dismiss
+          if (vy > 0.9) {
+            if (isExpandedRef.current) {
+              animateToHeight(defaultHeight);
+            } else {
+              closeAnimated();
+            }
+            return;
+          }
+
+          // Strong upward flick -> expand full
+          if (allowExpandFull && vy < -0.75) {
+            animateToHeight(fullHeight);
+            return;
+          }
+
+          // Snap by position
+          if (allowExpandFull && current > defaultHeight + (fullHeight - defaultHeight) * 0.4) {
+            animateToHeight(fullHeight);
+          } else if (current < defaultHeight * 0.62) {
+            closeAnimated();
+          } else {
+            animateToHeight(defaultHeight);
+          }
+        },
+      }),
+    [allowExpandFull, defaultHeight, fullHeight]
+  );
+
+  const toggleDetent = () => {
+    if (!allowExpandFull) return;
+    if (isExpandedRef.current) {
+      animateToHeight(defaultHeight);
+    } else {
+      animateToHeight(fullHeight);
+    }
+  };
+
   return (
     <Modal
       visible={visible}
-      animationType="slide"
+      animationType="none"
       transparent
-      onRequestClose={onClose}
+      onRequestClose={closeAnimated}
       statusBarTranslucent
     >
       <KeyboardAvoidingView
         style={styles.sheetRoot}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <Pressable style={styles.sheetBackdrop} onPress={onClose} />
-        <View
+        <Animated.View style={[styles.sheetBackdrop, { opacity: backdropAnim }]}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={closeAnimated} />
+        </Animated.View>
+
+        <Animated.View
           style={[
             styles.sheetContainer,
             {
-              maxHeight: maxHeightPct,
+              height: heightAnim,
+              borderTopLeftRadius: isFull ? 0 : radius.xl,
+              borderTopRightRadius: isFull ? 0 : radius.xl,
+              paddingTop: isFull ? insets.top : 0,
               paddingBottom: Math.max(insets.bottom, 16),
             },
           ]}
         >
-          <View style={styles.sheetHandle} />
-          <View style={styles.sheetHeader}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.sheetTitle} numberOfLines={1}>
-                {title}
-              </Text>
-              {subtitle ? (
-                <Text style={styles.sheetSubtitle} numberOfLines={1}>
-                  {subtitle}
-                </Text>
-              ) : null}
-            </View>
-            {headerRight}
+          {/* Draggable top zone (grabber + header) */}
+          <View {...panResponder.panHandlers} style={styles.sheetDragZone}>
             <TouchableOpacity
-              onPress={onClose}
-              style={styles.closeBtn}
-              hitSlop={10}
+              onPress={toggleDetent}
               activeOpacity={0.7}
+              hitSlop={{ top: 10, bottom: 10, left: 48, right: 48 }}
+              accessibilityLabel={
+                isFull ? 'Collapse sheet to 80 percent' : 'Expand sheet to full screen'
+              }
+              style={styles.grabberWrap}
             >
-              <Feather name="x" size={18} color={colors.textSecondary} />
+              <View style={styles.sheetHandle} />
             </TouchableOpacity>
+
+            <View style={styles.sheetHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.sheetTitle} numberOfLines={1}>
+                  {title}
+                </Text>
+                {subtitle ? (
+                  <Text style={styles.sheetSubtitle} numberOfLines={1}>
+                    {subtitle}
+                  </Text>
+                ) : null}
+              </View>
+              {headerRight}
+              <TouchableOpacity
+                onPress={closeAnimated}
+                style={styles.closeBtn}
+                hitSlop={10}
+                activeOpacity={0.7}
+                accessibilityLabel="Close"
+              >
+                <Feather name="x" size={17} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
           </View>
+
           <ScrollView
             style={styles.sheetScroll}
             contentContainerStyle={styles.sheetScrollContent}
@@ -247,7 +417,7 @@ export const SheetModal: React.FC<{
             {children}
           </ScrollView>
           {footer ? <View style={styles.sheetFooter}>{footer}</View> : null}
-        </View>
+        </Animated.View>
       </KeyboardAvoidingView>
     </Modal>
   );
@@ -329,41 +499,42 @@ const styles = StyleSheet.create({
   card: {
     backgroundColor: colors.surface,
     borderRadius: radius.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderStrong,
   },
   sectionRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: spacing.sm,
+    marginBottom: 10,
+    paddingHorizontal: 2,
   },
   sectionTitle: {
     fontSize: 12,
     fontWeight: '600',
-    letterSpacing: 0.4,
+    letterSpacing: 0.45,
     textTransform: 'uppercase',
     color: colors.textMuted,
   },
   sectionAction: {
-    fontSize: 13,
+    fontSize: 13.5,
     fontWeight: '500',
-    color: colors.accent,
+    color: colors.emerald,
   },
   chip: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
     borderRadius: radius.pill,
     backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderStrong,
   },
   chipCompact: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
   },
   chipActive: {
     backgroundColor: colors.text,
@@ -375,15 +546,16 @@ const styles = StyleSheet.create({
     borderRadius: 3,
   },
   chipText: {
-    fontSize: 13,
+    fontSize: 13.5,
     fontWeight: '500',
     color: colors.textSecondary,
   },
   chipTextActive: {
     color: colors.textInverse,
+    fontWeight: '600',
   },
   chipCount: {
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: '500',
     color: colors.textMuted,
   },
@@ -392,39 +564,39 @@ const styles = StyleSheet.create({
   },
   emptyWrap: {
     alignItems: 'center',
-    paddingVertical: 44,
+    paddingVertical: 56,
     paddingHorizontal: spacing.xxl,
   },
   emptyIconBox: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 48,
+    height: 48,
+    borderRadius: 24,
     backgroundColor: colors.surfaceMuted,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: spacing.md,
   },
   emptyTitle: {
-    fontSize: 15,
+    fontSize: 17,
     fontWeight: '600',
     color: colors.text,
     marginBottom: 4,
   },
   emptySubtitle: {
-    fontSize: 13,
+    fontSize: 14,
     color: colors.textMuted,
     textAlign: 'center',
-    lineHeight: 19,
+    lineHeight: 20,
   },
   emptyBtn: {
     marginTop: spacing.lg,
-    paddingHorizontal: 16,
-    paddingVertical: 9,
-    borderRadius: radius.md,
-    backgroundColor: colors.accent,
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    borderRadius: radius.pill,
+    backgroundColor: colors.text,
   },
   emptyBtnText: {
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '600',
     color: colors.textInverse,
   },
@@ -442,40 +614,45 @@ const styles = StyleSheet.create({
   },
   sheetContainer: {
     backgroundColor: colors.bg,
-    borderTopLeftRadius: radius.xl,
-    borderTopRightRadius: radius.xl,
     overflow: 'hidden',
     width: '100%',
     maxWidth: 560,
     alignSelf: 'center',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderStrong,
+  },
+  sheetDragZone: {
+    backgroundColor: colors.surface,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+  },
+  grabberWrap: {
+    alignItems: 'center',
+    paddingTop: 10,
+    paddingBottom: 6,
   },
   sheetHandle: {
-    alignSelf: 'center',
-    width: 36,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: 'rgba(255,255,255,0.22)',
-    marginTop: 10,
-    marginBottom: 6,
+    width: 38,
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: 'rgba(235, 235, 245, 0.28)',
   },
   sheetHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 12,
     paddingHorizontal: spacing.xl,
-    paddingVertical: spacing.md,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-    backgroundColor: colors.surface,
+    paddingTop: 6,
+    paddingBottom: 14,
   },
   sheetTitle: {
-    fontSize: 17,
-    fontWeight: '600',
+    fontSize: 20,
+    fontWeight: '700',
     color: colors.text,
-    letterSpacing: -0.2,
+    letterSpacing: -0.35,
   },
   sheetSubtitle: {
-    fontSize: 12,
+    fontSize: 13,
     color: colors.textMuted,
     marginTop: 2,
   },
@@ -488,16 +665,17 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   sheetScroll: {
-    flexGrow: 0,
+    flex: 1,
   },
   sheetScrollContent: {
     padding: spacing.xl,
+    paddingBottom: 36,
     gap: spacing.lg,
   },
   sheetFooter: {
     paddingHorizontal: spacing.xl,
     paddingTop: spacing.md,
-    borderTopWidth: 1,
+    borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
     backgroundColor: colors.surface,
   },
@@ -513,19 +691,19 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 12,
-    backgroundColor: '#191B22',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.14)',
-    paddingHorizontal: 14,
-    paddingVertical: 11,
+    backgroundColor: '#1C1C1E',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.16)',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
     borderRadius: radius.pill,
     maxWidth: 480,
     width: '100%',
     ...shadow.floating,
   },
   toastText: {
-    color: '#F4F5F3',
-    fontSize: 13,
+    color: '#F5F5F7',
+    fontSize: 13.5,
     fontWeight: '500',
     flex: 1,
   },
@@ -535,13 +713,13 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   toastSecondaryBtn: {
-    color: colors.accent,
-    fontSize: 12.5,
+    color: colors.emerald,
+    fontSize: 13,
     fontWeight: '600',
   },
   toastActionBtn: {
     color: '#F5F5F7',
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: '600',
     textDecorationLine: 'underline',
   },
@@ -554,7 +732,7 @@ const styles = StyleSheet.create({
   },
   segItem: {
     flex: 1,
-    paddingVertical: 7,
+    paddingVertical: 8,
     borderRadius: radius.sm - 1,
     alignItems: 'center',
     justifyContent: 'center',
@@ -564,7 +742,7 @@ const styles = StyleSheet.create({
     ...shadow.subtle,
   },
   segLabel: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: '500',
     color: colors.textMuted,
   },
