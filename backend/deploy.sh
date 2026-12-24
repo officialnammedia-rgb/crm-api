@@ -8,9 +8,7 @@ if [ ! -f ".env" ]; then
   exit 1
 fi
 
-set -a
-source .env
-set +a
+API_DOMAIN="$(grep -E '^API_DOMAIN=' .env | head -n1 | cut -d= -f2- | tr -d '"' | tr -d "'" | tr -d '\r')"
 
 echo ">> Building and starting PostgreSQL 16, API, and Caddy..."
 docker compose up -d --build --remove-orphans
