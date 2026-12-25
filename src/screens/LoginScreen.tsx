@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Animated,
   Easing,
+  Image,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -26,7 +27,6 @@ import { BRAND_SWATCHES } from '../types/crm';
 import { radius, spacing, typography } from '../theme/tokens';
 import { BrandMark } from '../components/BrandMark';
 import { MinimalSwitch } from '../components/MinimalPrimitives';
-import { OnboardingHeroArt } from '../components/OnboardingHeroArt';
 import { pickBrandLogo } from '../utils/logoPicker';
 import { derivePrefix } from '../utils/format';
 
@@ -34,7 +34,7 @@ type ScreenStage = 'welcome' | 'auth';
 type AuthMode = 'login' | 'register';
 type RegStep = 1 | 2;
 
-/** Luminous sapphire-cyan-indigo pill button built with crisp SVG gradient (zero native deps). */
+/** Luminous sapphire-blue -> electric-cyan pill button with soft feathered ambient shadow blur. */
 const GradientPillButton: React.FC<{
   label: string;
   onPress: () => void;
@@ -42,37 +42,57 @@ const GradientPillButton: React.FC<{
   icon?: keyof typeof Feather.glyphMap;
   colorsHex?: [string, string, string];
   idPrefix?: string;
+  glow?: boolean;
 }> = ({
   label,
   onPress,
   disabled,
   icon,
-  colorsHex = ['#2563EB', '#0EA5E9', '#6366F1'],
+  colorsHex = ['#2563EB', '#0EA5E9', '#38BDF8'],
   idPrefix = 'btnGrad',
+  glow = true,
 }) => (
-  <TouchableOpacity
-    onPress={onPress}
-    disabled={disabled}
-    activeOpacity={0.84}
-    style={[styles.gradBtnWrap, disabled && { opacity: 0.48 }]}
-  >
-    <View style={StyleSheet.absoluteFill} pointerEvents="none">
-      <Svg width="100%" height="100%" viewBox="0 0 320 54" preserveAspectRatio="none">
-        <Defs>
-          <LinearGradient id={idPrefix} x1="0" y1="0" x2="1" y2="0">
-            <Stop offset="0%" stopColor={colorsHex[0]} />
-            <Stop offset="52%" stopColor={colorsHex[1]} />
-            <Stop offset="100%" stopColor={colorsHex[2]} />
-          </LinearGradient>
-        </Defs>
-        <Rect x={0} y={0} width={320} height={54} rx={27} fill={`url(#${idPrefix})`} />
-      </Svg>
-    </View>
-    <View style={styles.gradBtnContent}>
-      <Text style={styles.gradBtnText}>{label}</Text>
-      {icon ? <Feather name={icon} size={16} color="#FFFFFF" /> : null}
-    </View>
-  </TouchableOpacity>
+  <View style={[styles.gradBtnOuter, disabled && { opacity: 0.45 }]}>
+    {/* Soft feathered shadow blur halo behind the button (works identically on Android & iOS!) */}
+    {glow && !disabled ? (
+      <View style={styles.gradGlowHalo} pointerEvents="none">
+        <Svg width="100%" height="100%" viewBox="0 0 360 100" preserveAspectRatio="none">
+          <Defs>
+            <RadialGradient id={`${idPrefix}_halo`} cx="50%" cy="50%" rx="50%" ry="50%">
+              <Stop offset="0%" stopColor="#38BDF8" stopOpacity="0.58" />
+              <Stop offset="48%" stopColor="#2563EB" stopOpacity="0.34" />
+              <Stop offset="100%" stopColor="#000000" stopOpacity="0" />
+            </RadialGradient>
+          </Defs>
+          <Rect x={0} y={0} width={360} height={100} fill={`url(#${idPrefix}_halo)`} />
+        </Svg>
+      </View>
+    ) : null}
+
+    <TouchableOpacity
+      onPress={onPress}
+      disabled={disabled}
+      activeOpacity={0.85}
+      style={styles.gradBtnWrap}
+    >
+      <View style={StyleSheet.absoluteFill} pointerEvents="none">
+        <Svg width="100%" height="100%" viewBox="0 0 320 56" preserveAspectRatio="none">
+          <Defs>
+            <LinearGradient id={idPrefix} x1="0" y1="0" x2="1" y2="0">
+              <Stop offset="0%" stopColor={colorsHex[0]} />
+              <Stop offset="52%" stopColor={colorsHex[1]} />
+              <Stop offset="100%" stopColor={colorsHex[2]} />
+            </LinearGradient>
+          </Defs>
+          <Rect x={0} y={0} width={320} height={56} rx={28} fill={`url(#${idPrefix})`} />
+        </Svg>
+      </View>
+      <View style={styles.gradBtnContent}>
+        <Text style={styles.gradBtnText}>{label}</Text>
+        {icon ? <Feather name={icon} size={16} color="#FFFFFF" /> : null}
+      </View>
+    </TouchableOpacity>
+  </View>
 );
 
 export const LoginScreen: React.FC = () => {
@@ -237,43 +257,60 @@ export const LoginScreen: React.FC = () => {
 
   return (
     <View style={styles.outer}>
-      {/* Shared deep obsidian-blue ambient gradient backdrop */}
+      {/* Pure OLED black base + subtle blue top ambient glow on auth screens */}
       <View style={StyleSheet.absoluteFill} pointerEvents="none">
-        <Svg width="100%" height="100%" viewBox="0 0 390 844" preserveAspectRatio="none">
-          <Defs>
-            <RadialGradient
-              id="bgTopBlue"
-              cx="50%"
-              cy={stage === 'welcome' ? '32%' : '12%'}
-              rx="78%"
-              ry={stage === 'welcome' ? '44%' : '36%'}
+        {stage === 'auth' ? (
+          <Svg width="100%" height="100%" viewBox="0 0 390 844" preserveAspectRatio="none">
+            <Defs>
+              <RadialGradient id="authTopBlue" cx="50%" cy="6%" rx="82%" ry="38%">
+                <Stop offset="0%" stopColor="#1D4ED8" stopOpacity="0.52" />
+                <Stop offset="50%" stopColor="#0C1E4A" stopOpacity="0.24" />
+                <Stop offset="100%" stopColor="#000000" stopOpacity="0" />
+              </RadialGradient>
+              <RadialGradient id="authBotCyan" cx="18%" cy="92%" rx="58%" ry="28%">
+                <Stop offset="0%" stopColor="#0284C7" stopOpacity="0.20" />
+                <Stop offset="100%" stopColor="#000000" stopOpacity="0" />
+              </RadialGradient>
+            </Defs>
+            <Rect x={0} y={0} width={390} height={844} fill="#000000" />
+            <Rect x={0} y={0} width={390} height={844} fill="url(#authTopBlue)" />
+            <Rect x={0} y={0} width={390} height={844} fill="url(#authBotCyan)" />
+          </Svg>
+        ) : (
+          /* Full-bleed frosted-glass fiber-optic server hero fading seamlessly to #000000 */
+          <View style={styles.heroFullBg}>
+            <Image
+              source={require('../../assets/welcome-hero.jpg')}
+              style={styles.heroFullImg}
+              resizeMode="cover"
+            />
+            <Svg
+              width="100%"
+              height="100%"
+              viewBox="0 0 390 560"
+              preserveAspectRatio="none"
+              style={StyleSheet.absoluteFill}
             >
-              <Stop offset="0%" stopColor="#1D4ED8" stopOpacity="0.62" />
-              <Stop offset="48%" stopColor="#0F2357" stopOpacity="0.30" />
-              <Stop offset="100%" stopColor="#060811" stopOpacity="0" />
-            </RadialGradient>
-            <RadialGradient id="bgAccentOrchid" cx="84%" cy="22%" rx="48%" ry="28%">
-              <Stop offset="0%" stopColor="#C84B93" stopOpacity="0.22" />
-              <Stop offset="100%" stopColor="#060811" stopOpacity="0" />
-            </RadialGradient>
-            <RadialGradient id="bgBotCyan" cx="16%" cy="88%" rx="60%" ry="30%">
-              <Stop offset="0%" stopColor="#0284C7" stopOpacity="0.24" />
-              <Stop offset="100%" stopColor="#060811" stopOpacity="0" />
-            </RadialGradient>
-          </Defs>
-          <Rect x={0} y={0} width={390} height={844} fill="#060811" />
-          <Rect x={0} y={0} width={390} height={844} fill="url(#bgTopBlue)" />
-          <Rect x={0} y={0} width={390} height={844} fill="url(#bgAccentOrchid)" />
-          <Rect x={0} y={0} width={390} height={844} fill="url(#bgBotCyan)" />
-        </Svg>
+              <Defs>
+                <LinearGradient id="heroBottomFade" x1="0" y1="0" x2="0" y2="1">
+                  <Stop offset="0%" stopColor="#000000" stopOpacity="0.06" />
+                  <Stop offset="58%" stopColor="#000000" stopOpacity="0.08" />
+                  <Stop offset="84%" stopColor="#000000" stopOpacity="0.82" />
+                  <Stop offset="100%" stopColor="#000000" stopOpacity="1" />
+                </LinearGradient>
+              </Defs>
+              <Rect x={0} y={0} width={390} height={560} fill="url(#heroBottomFade)" />
+            </Svg>
+          </View>
+        )}
       </View>
 
       <KeyboardAvoidingView
         style={[
           styles.shell,
           {
-            paddingTop: Math.max(insets.top, 20),
-            paddingBottom: Math.max(insets.bottom, 20),
+            paddingTop: stage === 'auth' ? Math.max(insets.top, 20) : 0,
+            paddingBottom: Math.max(insets.bottom + 14, 24),
           },
         ]}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -286,54 +323,48 @@ export const LoginScreen: React.FC = () => {
           }}
         >
           {stage === 'welcome' ? (
-            /* ================= SCREEN 1: GET STARTED ================= */
+            /* ==== SCREEN 1: EDITORIAL APPLE GLASS WELCOME (pure OLED black bottom) ==== */
             <View style={styles.welcomeContainer}>
-              <View style={styles.welcomeBrandRow}>
-                <View style={styles.brandDot} />
-                <Text style={styles.welcomeBrandText}>{superAdmin.platformName}</Text>
-              </View>
+              <View style={{ flex: 1 }} />
 
-              <View style={styles.welcomeHeroWrap}>
-                <OnboardingHeroArt />
-              </View>
+              <View style={styles.welcomeEditorial}>
+                <Image
+                  source={require('../../assets/android-icon-monochrome.png')}
+                  style={styles.welcomeMarkImg}
+                  resizeMode="contain"
+                />
 
-              <View style={styles.welcomeFooter}>
                 <Text style={styles.welcomeHeadline}>
-                  One Workspace For{'\n'}Your Entire ISP
-                </Text>
-                <Text style={styles.welcomeSub}>
-                  Subscribers, field collectors & white-label billing — calm,
-                  fast, and completely isolated.
+                  <Text style={styles.welcomeHeadlineMuted}>
+                    {superAdmin.platformName}
+                  </Text>
+                  {' – Billing & CRM\nBuilt for Modern ISPs'}
                 </Text>
 
-                <View style={{ width: '100%', marginTop: 8 }}>
+                <View style={styles.welcomeBtnStack}>
                   <GradientPillButton
-                    label="Get Started"
-                    icon="arrow-right"
+                    label="Sign up"
                     idPrefix="getStartedGrad"
+                    onPress={() => {
+                      setMode('register');
+                      setRegStep(1);
+                      setError('');
+                      setStage('auth');
+                    }}
+                  />
+
+                  <TouchableOpacity
                     onPress={() => {
                       setMode('login');
                       setError('');
                       setStage('auth');
                     }}
-                  />
+                    activeOpacity={0.76}
+                    style={styles.ghostPillBtn}
+                  >
+                    <Text style={styles.ghostPillText}>I have an account</Text>
+                  </TouchableOpacity>
                 </View>
-
-                <TouchableOpacity
-                  onPress={() => {
-                    setMode('register');
-                    setRegStep(1);
-                    setError('');
-                    setStage('auth');
-                  }}
-                  activeOpacity={0.72}
-                  style={styles.welcomeSecondaryBtn}
-                >
-                  <Text style={styles.welcomeSecondaryText}>
-                    New ISP provider?{' '}
-                    <Text style={styles.welcomeLinkAccent}>Register workspace</Text>
-                  </Text>
-                </TouchableOpacity>
               </View>
             </View>
           ) : (
@@ -788,7 +819,7 @@ export const LoginScreen: React.FC = () => {
 const styles = StyleSheet.create({
   outer: {
     flex: 1,
-    backgroundColor: '#060811',
+    backgroundColor: '#000000',
     alignItems: 'center',
   },
   shell: {
@@ -796,82 +827,87 @@ const styles = StyleSheet.create({
     width: '100%',
     maxWidth: 480,
   },
-  /* --- WELCOME / GET STARTED --- */
+  heroFullBg: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: '62%',
+    overflow: 'hidden',
+  },
+  heroFullImg: {
+    width: '100%',
+    height: '100%',
+  },
+  /* --- EDITORIAL WELCOME SCREEN --- */
   welcomeContainer: {
     flex: 1,
     paddingHorizontal: spacing.xl + 4,
-    paddingTop: spacing.md,
-    paddingBottom: spacing.xl,
-    justifyContent: 'space-between',
+    justifyContent: 'flex-end',
   },
-  welcomeBrandRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
+  welcomeEditorial: {
+    alignItems: 'flex-start',
+    gap: 18,
   },
-  brandDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: '#38BDF8',
-  },
-  welcomeBrandText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: 'rgba(245,245,247,0.88)',
-    letterSpacing: 0.6,
-    textTransform: 'uppercase',
-  },
-  welcomeHeroWrap: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  welcomeFooter: {
-    alignItems: 'center',
-    gap: 12,
+  welcomeMarkImg: {
+    width: 48,
+    height: 48,
+    marginBottom: -4,
   },
   welcomeHeadline: {
     fontSize: 32,
-    lineHeight: 38,
-    fontWeight: '700',
+    lineHeight: 39,
+    fontWeight: '600',
     color: '#FFFFFF',
-    textAlign: 'center',
     letterSpacing: -0.9,
   },
-  welcomeSub: {
-    fontSize: 14.5,
-    lineHeight: 21,
-    color: 'rgba(235, 235, 245, 0.62)',
-    textAlign: 'center',
-    paddingHorizontal: 10,
-    marginBottom: 8,
+  welcomeHeadlineMuted: {
+    color: 'rgba(255, 255, 255, 0.44)',
   },
-  welcomeSecondaryBtn: {
-    paddingVertical: 10,
+  welcomeBtnStack: {
+    width: '100%',
+    gap: 12,
+    marginTop: 8,
   },
-  welcomeSecondaryText: {
-    fontSize: 13.5,
-    color: 'rgba(235, 235, 245, 0.60)',
+  ghostPillBtn: {
+    width: '100%',
+    height: 54,
+    borderRadius: 27,
+    backgroundColor: 'rgba(255, 255, 255, 0.03)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255, 255, 255, 0.22)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ghostPillText: {
+    fontSize: 15.5,
+    fontWeight: '500',
+    color: 'rgba(255, 255, 255, 0.80)',
+    letterSpacing: -0.1,
   },
   welcomeLinkAccent: {
     color: '#60A5FA',
     fontWeight: '600',
   },
-  /* --- GRADIENT PILL BUTTON --- */
+  /* --- GLOWING GRADIENT PILL BUTTON --- */
+  gradBtnOuter: {
+    width: '100%',
+    position: 'relative',
+  },
+  gradGlowHalo: {
+    position: 'absolute',
+    top: -18,
+    left: -18,
+    right: -18,
+    bottom: -18,
+  },
   gradBtnWrap: {
     width: '100%',
-    height: 54,
-    borderRadius: 27,
+    height: 56,
+    borderRadius: 28,
     overflow: 'hidden',
     justifyContent: 'center',
     alignItems: 'center',
-    shadowColor: '#2563EB',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.42,
-    shadowRadius: 20,
-    elevation: 8,
   },
   gradBtnContent: {
     flexDirection: 'row',
