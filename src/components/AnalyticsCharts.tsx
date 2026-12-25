@@ -5,6 +5,7 @@ import {
   LayoutChangeEvent,
   Modal,
   PanResponder,
+  ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -826,8 +827,9 @@ export const HeroSplineCard: React.FC<{
 
 /**
  * 100% Full-Screen Interactive Revenue Analytics View
- * - Instant tap OR drag across 7D / 30D / 3M / 12M
- * - Sticky selected date with exact received amount, payment count & Cash/Online split
+ * - Clean, scrollable layout (never clips Average/Peak on any phone size!)
+ * - Single intuitive mode: exact collections per day / week / month (no confusing Cumulative toggle!)
+ * - Zero redundant duplicated cards; compact single-line breakdown right under the hero figure
  * - Rich plum/orchid + sapphire ambient gradient backdrop
  */
 export const RevenueChartSheet: React.FC<{
@@ -849,14 +851,14 @@ export const RevenueChartSheet: React.FC<{
 }) => {
   const insets = useSafeAreaInsets();
   const [scrub, setScrub] = useState<ScrubSelection | null>(null);
-  const [chartMode, setChartMode] = useState<'cumulative' | 'daily'>('cumulative');
+  const [isScrubbing, setIsScrubbing] = useState(false);
   const [resetSignal, setResetSignal] = useState(0);
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const liftAnim = useRef(new Animated.Value(22)).current;
 
   useEffect(() => {
     setScrub(null);
-  }, [range, chartMode, visible]);
+  }, [range, visible]);
 
   useEffect(() => {
     if (visible) {
@@ -896,29 +898,50 @@ export const RevenueChartSheet: React.FC<{
   };
 
   const total = useMemo(() => data.reduce((sum, d) => sum + d.amount, 0), [data]);
-  const animatedTotal = useCountUp(total, 560);
+  const totalPayments = useMemo(
+    () => data.reduce((sum, d) => sum + (d.paymentCount ?? 0), 0),
+    [data]
+  );
+  const totalOnline = useMemo(
+    () => data.reduce((sum, d) => sum + (d.onlineAmount ?? 0), 0),
+    [data]
+  );
+  const totalOffline = useMemo(
+    () => data.reduce((sum, d) => sum + (d.offlineAmount ?? 0), 0),
+    [data]
+  );
+  const animatedTotal = useCountUp(total, 520);
   const avg = data.length > 0 ? Math.round(total / data.length) : 0;
-  const animatedAvg = useCountUp(avg, 560);
+  const animatedAvg = useCountUp(avg, 520);
   const peak = useMemo(() => {
     if (data.length === 0) return { label: '—', fullLabel: '—', amount: 0 };
     return data.reduce((best, cur) => (cur.amount > best.amount ? cur : best), data[0]);
   }, [data]);
-  const animatedPeak = useCountUp(peak.amount, 560);
+  const animatedPeak = useCountUp(peak.amount, 520);
 
-  const heroVal = scrub
-    ? chartMode === 'cumulative'
-      ? scrub.cumulativeAmount
-      : scrub.rawAmount
-    : animatedTotal;
+  const heroVal = scrub ? scrub.rawAmount : animatedTotal;
+  const activeCount = scrub ? scrub.point.paymentCount ?? 0 : totalPayments;
+  const activeOffline = scrub ? scrub.point.offlineAmount ?? 0 : totalOffline;
+  const activeOnline = scrub ? scrub.point.onlineAmount ?? 0 : totalOnline;
 
-  const periodTag =
+  const rangeSubtitle =
     range === '7d'
-      ? 'ON THIS DAY'
+      ? 'Last 7 days'
       : range === '30d'
-      ? 'ON THIS DATE'
+      ? 'Last 30 days'
       : range === '3m'
-      ? 'THIS WEEK'
-      : 'THIS MONTH';
+      ? 'Last 3 months'
+      : 'Last 12 months';
+
+  const breakdownLine =
+    activeCount > 0
+      ? `${activeCount} payment${activeCount === 1 ? '' : 's'} · Cash ${formatCurrency(
+          activeOffline,
+          currencySymbol
+        )} · Online ${formatCurrency(activeOnline, currencySymbol)}`
+      : scrub
+      ? 'No payments collected in this period'
+      : 'No payments recorded yet';
 
   return (
     <Modal
@@ -973,305 +996,215 @@ export const RevenueChartSheet: React.FC<{
           </Svg>
         </View>
 
-        <Animated.View
-          style={[
-            styles.fsInner,
+        <ScrollView
+          style={{ flex: 1 }}
+          scrollEnabled={!isScrubbing}
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={[
+            styles.fsScrollContent,
             {
-              paddingTop: Math.max(insets.top + 8, 20),
-              paddingBottom: Math.max(insets.bottom + 14, 22),
-              transform: [{ translateY: liftAnim }],
+              paddingTop: Math.max(insets.top + 12, 24),
+              paddingBottom: Math.max(insets.bottom + 28, 36),
             },
           ]}
         >
-          {/* Header */}
-          <View style={styles.fsHeader}>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.fsTitle, { color: isDark ? '#FFFFFF' : '#111315' }]}>
-                Revenue Analytics
-              </Text>
-              <Text
-                style={[
-                  styles.fsSubtitle,
-                  { color: isDark ? 'rgba(235,235,245,0.56)' : colors.textMuted },
-                ]}
-              >
-                Tap or drag the curve to inspect any period
-              </Text>
-            </View>
-            <TouchableOpacity
-              onPress={handleClose}
-              style={[
-                styles.fsCloseBtn,
-                {
-                  backgroundColor: isDark
-                    ? 'rgba(255,255,255,0.12)'
-                    : 'rgba(17,19,21,0.08)',
-                },
-              ]}
-              activeOpacity={0.75}
-              accessibilityLabel="Close full screen chart"
-            >
-              <Feather
-                name="minimize-2"
-                size={16}
-                color={isDark ? '#FFFFFF' : '#111315'}
-              />
-            </TouchableOpacity>
-          </View>
-
-          {/* Hero readout */}
-          <View style={styles.fsMetricBlock}>
-            <View style={styles.fsMetricTopRow}>
-              <Text
-                style={[
-                  styles.fsMetricLabel,
-                  { color: isDark ? '#F4A2D0' : '#A8387A' },
-                ]}
-              >
-                {scrub
-                  ? scrub.point.fullLabel || scrub.point.label
-                  : chartMode === 'cumulative'
-                  ? `Cumulative · ${range.toUpperCase()}`
-                  : `Period Total · ${range.toUpperCase()}`}
-              </Text>
-              {scrub ? (
-                <TouchableOpacity
-                  onPress={() => setResetSignal((s) => s + 1)}
-                  hitSlop={8}
-                  style={styles.resetPill}
-                >
-                  <Text
-                    style={[
-                      styles.resetPillText,
-                      { color: isDark ? 'rgba(245,245,247,0.78)' : colors.textSecondary },
-                    ]}
-                  >
-                    Show total
-                  </Text>
-                </TouchableOpacity>
-              ) : null}
-            </View>
-            <Text
-              style={[
-                styles.fsMetricNumber,
-                typography.tabular,
-                { color: isDark ? '#FFFFFF' : '#111315' },
-              ]}
-            >
-              {formatCurrency(heroVal, currencySymbol)}
-            </Text>
-          </View>
-
-          {/* 4-option range tabs */}
-          <SegmentedTabs<ChartRange>
-            value={range}
-            onChange={onChangeRange}
-            items={[
-              { key: '7d', label: '7D' },
-              { key: '30d', label: '30D' },
-              { key: '3m', label: '3M' },
-              { key: '12m', label: '12M' },
-            ]}
-          />
-
-          {/* Interactive glass chart card */}
-          <View
-            style={[
-              styles.fsChartCard,
-              {
-                backgroundColor: isDark
-                  ? 'rgba(16, 14, 22, 0.58)'
-                  : 'rgba(255, 255, 255, 0.76)',
-                borderColor: isDark
-                  ? 'rgba(255, 255, 255, 0.14)'
-                  : 'rgba(17, 19, 21, 0.08)',
-              },
-            ]}
-          >
-            <View style={styles.fsModeRow}>
-              <Text
-                style={[
-                  styles.fsModeHint,
-                  { color: isDark ? 'rgba(235,235,245,0.52)' : colors.textMuted },
-                ]}
-              >
-                {chartMode === 'cumulative' ? 'Running total curve' : 'Per-period collections'}
-              </Text>
-              <View style={styles.fsModeToggle}>
-                {(['cumulative', 'daily'] as const).map((m) => (
-                  <TouchableOpacity
-                    key={m}
-                    onPress={() => setChartMode(m)}
-                    activeOpacity={0.75}
-                    style={[
-                      styles.fsModePill,
-                      chartMode === m && {
-                        backgroundColor: isDark ? '#FFFFFF' : '#111315',
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.fsModePillText,
-                        {
-                          color:
-                            chartMode === m
-                              ? isDark
-                                ? '#08080A'
-                                : '#FFFFFF'
-                              : isDark
-                              ? 'rgba(235,235,245,0.58)'
-                              : colors.textMuted,
-                        },
-                      ]}
-                    >
-                      {m === 'cumulative' ? 'Cumulative' : 'Daily'}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </View>
-
-            <View style={{ marginTop: 10 }}>
-              <InteractiveSplineChart
-                data={data}
-                height={250}
-                isDark={isDark}
-                currencySymbol={currencySymbol}
-                cumulative={chartMode === 'cumulative'}
-                showAxisLabels
-                showGridLines
-                showFloatingTooltip
-                stickyOnRelease
-                resetSignal={resetSignal}
-                animKey={`fs_${range}_${chartMode}`}
-                onScrub={setScrub}
-              />
-            </View>
-          </View>
-
-          {/* Live selected-date breakdown card */}
-          {scrub ? (
-            <View
-              style={[
-                styles.inspectCard,
-                {
-                  backgroundColor: isDark
-                    ? 'rgba(209, 79, 156, 0.14)'
-                    : 'rgba(200, 75, 147, 0.08)',
-                  borderColor: isDark
-                    ? 'rgba(244, 162, 208, 0.32)'
-                    : 'rgba(168, 56, 122, 0.22)',
-                },
-              ]}
-            >
-              <View style={{ flex: 1, gap: 2 }}>
+          <Animated.View style={{ gap: 20, transform: [{ translateY: liftAnim }] }}>
+            {/* Header */}
+            <View style={styles.fsHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.fsTitle, { color: isDark ? '#FFFFFF' : '#111315' }]}>
+                  Revenue
+                </Text>
                 <Text
                   style={[
-                    styles.inspectKicker,
+                    styles.fsSubtitle,
+                    { color: isDark ? 'rgba(235,235,245,0.56)' : colors.textMuted },
+                  ]}
+                >
+                  Tap or drag the curve to inspect any period
+                </Text>
+              </View>
+              <TouchableOpacity
+                onPress={handleClose}
+                style={[
+                  styles.fsCloseBtn,
+                  {
+                    backgroundColor: isDark
+                      ? 'rgba(255,255,255,0.12)'
+                      : 'rgba(17,19,21,0.08)',
+                  },
+                ]}
+                activeOpacity={0.75}
+                accessibilityLabel="Close full screen chart"
+              >
+                <Feather
+                  name="x"
+                  size={18}
+                  color={isDark ? '#FFFFFF' : '#111315'}
+                />
+              </TouchableOpacity>
+            </View>
+
+            {/* Single crisp hero readout (no duplicated tooltip/card spam!) */}
+            <View style={styles.fsMetricBlock}>
+              <View style={styles.fsMetricTopRow}>
+                <Text
+                  style={[
+                    styles.fsMetricLabel,
                     { color: isDark ? '#F4A2D0' : '#A8387A' },
                   ]}
                 >
-                  {periodTag} · {scrub.point.fullLabel || scrub.point.label}
+                  {scrub ? scrub.point.fullLabel || scrub.point.label : rangeSubtitle}
                 </Text>
-                <Text
-                  style={[
-                    styles.inspectSplit,
-                    typography.tabular,
-                    { color: isDark ? 'rgba(245,245,247,0.72)' : colors.textSecondary },
-                  ]}
-                >
-                  {scrub.point.paymentCount
-                    ? `${scrub.point.paymentCount} payment${scrub.point.paymentCount === 1 ? '' : 's'} · Cash ${formatCurrency(
-                        scrub.point.offlineAmount ?? 0,
-                        currencySymbol
-                      )} · Online ${formatCurrency(
-                        scrub.point.onlineAmount ?? 0,
-                        currencySymbol
-                      )}`
-                    : 'No payments collected in this period'}
-                </Text>
+                {scrub ? (
+                  <TouchableOpacity
+                    onPress={() => setResetSignal((s) => s + 1)}
+                    hitSlop={8}
+                    style={styles.resetPill}
+                  >
+                    <Text
+                      style={[
+                        styles.resetPillText,
+                        { color: isDark ? 'rgba(245,245,247,0.82)' : colors.textSecondary },
+                      ]}
+                    >
+                      Show total
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
               </View>
               <Text
                 style={[
-                  styles.inspectAmt,
+                  styles.fsMetricNumber,
                   typography.tabular,
                   { color: isDark ? '#FFFFFF' : '#111315' },
                 ]}
               >
-                {formatCurrency(scrub.rawAmount, currencySymbol)}
+                {formatCurrency(heroVal, currencySymbol)}
+              </Text>
+              <Text
+                style={[
+                  styles.inspectSplit,
+                  typography.tabular,
+                  { color: isDark ? 'rgba(235,235,245,0.62)' : colors.textSecondary },
+                ]}
+              >
+                {breakdownLine}
               </Text>
             </View>
-          ) : null}
 
-          {/* Summary stats */}
-          <View style={styles.fsStatsRow}>
+            {/* Clean 4-range filter */}
+            <SegmentedTabs<ChartRange>
+              value={range}
+              onChange={onChangeRange}
+              items={[
+                { key: '7d', label: '7D' },
+                { key: '30d', label: '30D' },
+                { key: '3m', label: '3M' },
+                { key: '12m', label: '12M' },
+              ]}
+            />
+
+            {/* Pure, unobstructed interactive glass chart card */}
             <View
               style={[
-                styles.fsStatCard,
+                styles.fsChartCard,
                 {
                   backgroundColor: isDark
-                    ? 'rgba(16, 14, 22, 0.62)'
+                    ? 'rgba(16, 14, 22, 0.58)'
                     : 'rgba(255, 255, 255, 0.78)',
                   borderColor: isDark
-                    ? 'rgba(255, 255, 255, 0.12)'
+                    ? 'rgba(255, 255, 255, 0.14)'
                     : 'rgba(17, 19, 21, 0.08)',
                 },
               ]}
             >
-              <Text
-                style={[
-                  styles.sheetMicro,
-                  { color: isDark ? 'rgba(235,235,245,0.52)' : colors.textMuted },
-                ]}
-              >
-                Average
-              </Text>
-              <Text
-                style={[
-                  styles.sheetMiniVal,
-                  typography.tabular,
-                  { color: isDark ? '#FFFFFF' : '#111315' },
-                ]}
-              >
-                {formatCurrency(animatedAvg, currencySymbol)}
-              </Text>
+              <InteractiveSplineChart
+                data={data}
+                height={240}
+                isDark={isDark}
+                currencySymbol={currencySymbol}
+                cumulative={false}
+                showAxisLabels
+                showGridLines
+                showFloatingTooltip={false}
+                stickyOnRelease
+                resetSignal={resetSignal}
+                animKey={`fs_${range}`}
+                onScrub={setScrub}
+                onScrubStateChange={setIsScrubbing}
+              />
             </View>
 
-            <View
-              style={[
-                styles.fsStatCard,
-                {
-                  backgroundColor: isDark
-                    ? 'rgba(16, 14, 22, 0.62)'
-                    : 'rgba(255, 255, 255, 0.78)',
-                  borderColor: isDark
-                    ? 'rgba(255, 255, 255, 0.12)'
-                    : 'rgba(17, 19, 21, 0.08)',
-                },
-              ]}
-            >
-              <Text
+            {/* Clean aligned 2-column summary stats */}
+            <View style={styles.fsStatsRow}>
+              <View
                 style={[
-                  styles.sheetMicro,
-                  { color: isDark ? 'rgba(235,235,245,0.52)' : colors.textMuted },
-                ]}
-                numberOfLines={1}
-              >
-                Peak ({peak.label})
-              </Text>
-              <Text
-                style={[
-                  styles.sheetMiniVal,
-                  typography.tabular,
-                  { color: isDark ? '#FFFFFF' : '#111315' },
+                  styles.fsStatCard,
+                  {
+                    backgroundColor: isDark
+                      ? 'rgba(16, 14, 22, 0.62)'
+                      : 'rgba(255, 255, 255, 0.80)',
+                    borderColor: isDark
+                      ? 'rgba(255, 255, 255, 0.12)'
+                      : 'rgba(17, 19, 21, 0.08)',
+                  },
                 ]}
               >
-                {formatCurrency(animatedPeak, currencySymbol)}
-              </Text>
+                <Text
+                  style={[
+                    styles.sheetMicro,
+                    { color: isDark ? 'rgba(235,235,245,0.52)' : colors.textMuted },
+                  ]}
+                >
+                  Average
+                </Text>
+                <Text
+                  style={[
+                    styles.sheetMiniVal,
+                    typography.tabular,
+                    { color: isDark ? '#FFFFFF' : '#111315' },
+                  ]}
+                >
+                  {formatCurrency(animatedAvg, currencySymbol)}
+                </Text>
+              </View>
+
+              <View
+                style={[
+                  styles.fsStatCard,
+                  {
+                    backgroundColor: isDark
+                      ? 'rgba(16, 14, 22, 0.62)'
+                      : 'rgba(255, 255, 255, 0.80)',
+                    borderColor: isDark
+                      ? 'rgba(255, 255, 255, 0.12)'
+                      : 'rgba(17, 19, 21, 0.08)',
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.sheetMicro,
+                    { color: isDark ? 'rgba(235,235,245,0.52)' : colors.textMuted },
+                  ]}
+                  numberOfLines={1}
+                >
+                  Peak ({peak.label})
+                </Text>
+                <Text
+                  style={[
+                    styles.sheetMiniVal,
+                    typography.tabular,
+                    { color: isDark ? '#FFFFFF' : '#111315' },
+                  ]}
+                >
+                  {formatCurrency(animatedPeak, currencySymbol)}
+                </Text>
+              </View>
             </View>
-          </View>
-        </Animated.View>
+          </Animated.View>
+        </ScrollView>
       </Animated.View>
     </Modal>
   );
@@ -1792,10 +1725,9 @@ const styles = StyleSheet.create({
   fsRoot: {
     flex: 1,
   },
-  fsInner: {
-    flex: 1,
+  fsScrollContent: {
+    flexGrow: 1,
     paddingHorizontal: spacing.xl,
-    gap: 16,
     maxWidth: 560,
     width: '100%',
     alignSelf: 'center',
