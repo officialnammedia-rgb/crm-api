@@ -132,6 +132,23 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
     };
   }, [revenuePool, visibleCustomers, collectors, today, tomorrow]);
 
+  const summarizePayments = (subset: typeof payments) => {
+    let amount = 0;
+    let onlineAmount = 0;
+    let offlineAmount = 0;
+    for (const p of subset) {
+      amount += p.amount;
+      if (p.mode === 'online') onlineAmount += p.amount;
+      else offlineAmount += p.amount;
+    }
+    return {
+      amount,
+      paymentCount: subset.length,
+      onlineAmount,
+      offlineAmount,
+    };
+  };
+
   const weeklySeries = useMemo(() => {
     const source = isAdmin
       ? payments
@@ -146,10 +163,8 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
         day: 'numeric',
         month: 'short',
       });
-      const amount = source
-        .filter((p) => p.date === iso)
-        .reduce((sum, p) => sum + p.amount, 0);
-      out.push({ label, fullLabel, amount, isToday: offset === 0 });
+      const statsDay = summarizePayments(source.filter((p) => p.date === iso));
+      out.push({ label, fullLabel, isToday: offset === 0, ...statsDay });
     }
     return out;
   }, [isAdmin, payments, activeCollector]);
@@ -168,30 +183,41 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
         const iso = addDaysISO(offset);
         const d = new Date(`${iso}T00:00:00`);
         const label = d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
-        const amount = source
-          .filter((p) => p.date === iso)
-          .reduce((sum, p) => sum + p.amount, 0);
-        out.push({ label, fullLabel: label, amount, isToday: offset === 0 });
+        const fullLabel = d.toLocaleDateString('en-IN', {
+          weekday: 'short',
+          day: 'numeric',
+          month: 'short',
+        });
+        const statsDay = summarizePayments(source.filter((p) => p.date === iso));
+        out.push({ label, fullLabel, isToday: offset === 0, ...statsDay });
       }
       return out;
     }
 
     if (chartRange === '3m') {
-      // 12 weekly buckets (~90 days)
+      // 12 weekly buckets (~90 days) with exact start–end range label
       const out: DailyBarPoint[] = [];
       for (let w = 11; w >= 0; w -= 1) {
         const startIso = addDaysISO(-(w * 7 + 6));
         const endIso = addDaysISO(-(w * 7));
+        const startDate = new Date(`${startIso}T00:00:00`);
         const endDate = new Date(`${endIso}T00:00:00`);
-        const label = endDate.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
-        const amount = source
-          .filter((p) => p.date >= startIso && p.date <= endIso)
-          .reduce((sum, p) => sum + p.amount, 0);
+        const startShort = startDate.toLocaleDateString('en-IN', {
+          day: 'numeric',
+          month: 'short',
+        });
+        const endShort = endDate.toLocaleDateString('en-IN', {
+          day: 'numeric',
+          month: 'short',
+        });
+        const statsWeek = summarizePayments(
+          source.filter((p) => p.date >= startIso && p.date <= endIso)
+        );
         out.push({
-          label,
-          fullLabel: `Week ending ${label}`,
-          amount,
+          label: endShort,
+          fullLabel: `${startShort} – ${endShort}`,
           isToday: w === 0,
+          ...statsWeek,
         });
       }
       return out;
@@ -205,10 +231,8 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
       const ym = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
       const label = dt.toLocaleDateString('en-IN', { month: 'short' });
       const fullLabel = dt.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
-      const amount = source
-        .filter((p) => p.date.startsWith(ym))
-        .reduce((sum, p) => sum + p.amount, 0);
-      out.push({ label, fullLabel, amount, isToday: m === 0 });
+      const statsMonth = summarizePayments(source.filter((p) => p.date.startsWith(ym)));
+      out.push({ label, fullLabel, isToday: m === 0, ...statsMonth });
     }
     return out;
   }, [chartRange, isAdmin, payments, activeCollector, weeklySeries]);
