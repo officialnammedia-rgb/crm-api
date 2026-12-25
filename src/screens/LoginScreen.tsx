@@ -1,5 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  Animated,
+  Easing,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -9,19 +11,69 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import Svg, {
+  Defs,
+  LinearGradient,
+  RadialGradient,
+  Rect,
+  Stop,
+} from 'react-native-svg';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useCRM } from '../store/CRMContext';
-import { BRAND_SWATCHES, PLATFORM_PRICING } from '../types/crm';
-import { colors, radius, spacing, typography } from '../theme/tokens';
+import { API_CONFIG } from '../config/api';
+import { BRAND_SWATCHES } from '../types/crm';
+import { radius, spacing, typography } from '../theme/tokens';
 import { BrandMark } from '../components/BrandMark';
-import { MinimalSwitch, SegmentedTabs } from '../components/MinimalPrimitives';
+import { MinimalSwitch } from '../components/MinimalPrimitives';
+import { OnboardingHeroArt } from '../components/OnboardingHeroArt';
 import { pickBrandLogo } from '../utils/logoPicker';
-import { addDaysISO, formatFullDate, getTodayISO } from '../utils/dates';
-import { derivePrefix, formatCurrency } from '../utils/format';
+import { derivePrefix } from '../utils/format';
 
+type ScreenStage = 'welcome' | 'auth';
 type AuthMode = 'login' | 'register';
 type RegStep = 1 | 2;
+
+/** Luminous sapphire-cyan-indigo pill button built with crisp SVG gradient (zero native deps). */
+const GradientPillButton: React.FC<{
+  label: string;
+  onPress: () => void;
+  disabled?: boolean;
+  icon?: keyof typeof Feather.glyphMap;
+  colorsHex?: [string, string, string];
+  idPrefix?: string;
+}> = ({
+  label,
+  onPress,
+  disabled,
+  icon,
+  colorsHex = ['#2563EB', '#0EA5E9', '#6366F1'],
+  idPrefix = 'btnGrad',
+}) => (
+  <TouchableOpacity
+    onPress={onPress}
+    disabled={disabled}
+    activeOpacity={0.84}
+    style={[styles.gradBtnWrap, disabled && { opacity: 0.48 }]}
+  >
+    <View style={StyleSheet.absoluteFill} pointerEvents="none">
+      <Svg width="100%" height="100%" viewBox="0 0 320 54" preserveAspectRatio="none">
+        <Defs>
+          <LinearGradient id={idPrefix} x1="0" y1="0" x2="1" y2="0">
+            <Stop offset="0%" stopColor={colorsHex[0]} />
+            <Stop offset="52%" stopColor={colorsHex[1]} />
+            <Stop offset="100%" stopColor={colorsHex[2]} />
+          </LinearGradient>
+        </Defs>
+        <Rect x={0} y={0} width={320} height={54} rx={27} fill={`url(#${idPrefix})`} />
+      </Svg>
+    </View>
+    <View style={styles.gradBtnContent}>
+      <Text style={styles.gradBtnText}>{label}</Text>
+      {icon ? <Feather name={icon} size={16} color="#FFFFFF" /> : null}
+    </View>
+  </TouchableOpacity>
+);
 
 export const LoginScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
@@ -34,10 +86,34 @@ export const LoginScreen: React.FC = () => {
     completeRegistrationWithMandate,
   } = useCRM();
 
+  const [stage, setStage] = useState<ScreenStage>('welcome');
   const [mode, setMode] = useState<AuthMode>('login');
 
+  // Doherty-threshold cross-fade + subtle lift transition (240ms)
+  const viewOpacity = useRef(new Animated.Value(1)).current;
+  const viewLift = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    viewOpacity.setValue(0);
+    viewLift.setValue(10);
+    Animated.parallel([
+      Animated.timing(viewOpacity, {
+        toValue: 1,
+        duration: 240,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(viewLift, {
+        toValue: 0,
+        duration: 240,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [stage, mode]);
+
   // OTP Login state
-  const [loginPhone, setLoginPhone] = useState('');
+  const [loginEmail, setLoginEmail] = useState('');
   const [loginOtpSent, setLoginOtpSent] = useState(false);
   const [loginOtpCode, setLoginOtpCode] = useState('');
   const [loginSandboxOtp, setLoginSandboxOtp] = useState<string | null>(null);
@@ -60,8 +136,6 @@ export const LoginScreen: React.FC = () => {
   const [gstin, setGstin] = useState('');
   const [regOtpCode, setRegOtpCode] = useState('');
   const [regSandboxOtp, setRegSandboxOtp] = useState<string | null>(null);
-  const [mandateUpi, setMandateUpi] = useState('');
-  const [mandateAccepted, setMandateAccepted] = useState(false);
 
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -72,22 +146,18 @@ export const LoginScreen: React.FC = () => {
     return () => clearTimeout(t);
   }, [cooldown]);
 
-  const firstDebitDate = formatFullDate(
-    addDaysISO(PLATFORM_PRICING.trialDays, getTodayISO())
-  );
-
-  const handleSendLoginOtp = async (phoneOverride?: string) => {
+  const handleSendLoginOtp = async (override?: string) => {
     setError('');
     setBusy(true);
-    const target = phoneOverride ?? loginPhone;
+    const target = (override ?? loginEmail).trim();
     const res = await requestLoginOtp(target);
     setBusy(false);
     if (!res.ok) {
-      setError(res.error ?? 'Could not send OTP.');
+      setError(res.error ?? 'Could not send verification code.');
       if (res.cooldownSeconds) setCooldown(res.cooldownSeconds);
       return;
     }
-    setLoginPhone(target);
+    setLoginEmail(target);
     setLoginOtpSent(true);
     setLoginOtpCode('');
     setLoginSandboxOtp(res.sandboxOtp ?? null);
@@ -98,7 +168,7 @@ export const LoginScreen: React.FC = () => {
   const handleVerifyLoginOtp = async () => {
     setError('');
     setBusy(true);
-    const res = await verifyLoginOtp(loginPhone, loginOtpCode);
+    const res = await verifyLoginOtp(loginEmail, loginOtpCode);
     setBusy(false);
     if (!res.ok) setError(res.error ?? 'Verification failed.');
   };
@@ -167,6 +237,37 @@ export const LoginScreen: React.FC = () => {
 
   return (
     <View style={styles.outer}>
+      {/* Shared deep obsidian-blue ambient gradient backdrop */}
+      <View style={StyleSheet.absoluteFill} pointerEvents="none">
+        <Svg width="100%" height="100%" viewBox="0 0 390 844" preserveAspectRatio="none">
+          <Defs>
+            <RadialGradient
+              id="bgTopBlue"
+              cx="50%"
+              cy={stage === 'welcome' ? '32%' : '12%'}
+              rx="78%"
+              ry={stage === 'welcome' ? '44%' : '36%'}
+            >
+              <Stop offset="0%" stopColor="#1D4ED8" stopOpacity="0.62" />
+              <Stop offset="48%" stopColor="#0F2357" stopOpacity="0.30" />
+              <Stop offset="100%" stopColor="#060811" stopOpacity="0" />
+            </RadialGradient>
+            <RadialGradient id="bgAccentOrchid" cx="84%" cy="22%" rx="48%" ry="28%">
+              <Stop offset="0%" stopColor="#C84B93" stopOpacity="0.22" />
+              <Stop offset="100%" stopColor="#060811" stopOpacity="0" />
+            </RadialGradient>
+            <RadialGradient id="bgBotCyan" cx="16%" cy="88%" rx="60%" ry="30%">
+              <Stop offset="0%" stopColor="#0284C7" stopOpacity="0.24" />
+              <Stop offset="100%" stopColor="#060811" stopOpacity="0" />
+            </RadialGradient>
+          </Defs>
+          <Rect x={0} y={0} width={390} height={844} fill="#060811" />
+          <Rect x={0} y={0} width={390} height={844} fill="url(#bgTopBlue)" />
+          <Rect x={0} y={0} width={390} height={844} fill="url(#bgAccentOrchid)" />
+          <Rect x={0} y={0} width={390} height={844} fill="url(#bgBotCyan)" />
+        </Svg>
+      </View>
+
       <KeyboardAvoidingView
         style={[
           styles.shell,
@@ -177,53 +278,118 @@ export const LoginScreen: React.FC = () => {
         ]}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <ScrollView
-          contentContainerStyle={styles.content}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
+        <Animated.View
+          style={{
+            flex: 1,
+            opacity: viewOpacity,
+            transform: [{ translateY: viewLift }],
+          }}
         >
-          {/* Auth Header */}
-          <View style={styles.brandBlock}>
-            <View style={styles.shieldPill}>
-              <Feather name="shield" size={11} color={colors.accent} />
-              <Text style={styles.shieldPillText}>OTP-Secured Workspace</Text>
+          {stage === 'welcome' ? (
+            /* ================= SCREEN 1: GET STARTED ================= */
+            <View style={styles.welcomeContainer}>
+              <View style={styles.welcomeBrandRow}>
+                <View style={styles.brandDot} />
+                <Text style={styles.welcomeBrandText}>{superAdmin.platformName}</Text>
+              </View>
+
+              <View style={styles.welcomeHeroWrap}>
+                <OnboardingHeroArt />
+              </View>
+
+              <View style={styles.welcomeFooter}>
+                <Text style={styles.welcomeHeadline}>
+                  One Workspace For{'\n'}Your Entire ISP
+                </Text>
+                <Text style={styles.welcomeSub}>
+                  Subscribers, field collectors & white-label billing — calm,
+                  fast, and completely isolated.
+                </Text>
+
+                <View style={{ width: '100%', marginTop: 8 }}>
+                  <GradientPillButton
+                    label="Get Started"
+                    icon="arrow-right"
+                    idPrefix="getStartedGrad"
+                    onPress={() => {
+                      setMode('login');
+                      setError('');
+                      setStage('auth');
+                    }}
+                  />
+                </View>
+
+                <TouchableOpacity
+                  onPress={() => {
+                    setMode('register');
+                    setRegStep(1);
+                    setError('');
+                    setStage('auth');
+                  }}
+                  activeOpacity={0.72}
+                  style={styles.welcomeSecondaryBtn}
+                >
+                  <Text style={styles.welcomeSecondaryText}>
+                    New ISP provider?{' '}
+                    <Text style={styles.welcomeLinkAccent}>Register workspace</Text>
+                  </Text>
+                </TouchableOpacity>
+              </View>
             </View>
-            <Text style={styles.brand}>
-              {mode === 'register' && businessName.trim()
-                ? businessName.trim()
-                : superAdmin.platformName}
-            </Text>
-            <Text style={styles.tagline}>
-              {mode === 'register'
-                ? 'White-label ISP workspace · Full Standard Plan included'
-                : 'Passwordless OTP login for owners, collectors & admin'}
-            </Text>
-          </View>
+          ) : (
+            /* ============ SCREEN 2: GLASS LOGIN / REGISTER ============ */
+            <ScrollView
+              contentContainerStyle={styles.authContent}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+            >
+              {/* Top navigation row */}
+              <View style={styles.authTopRow}>
+                <TouchableOpacity
+                  onPress={() => {
+                    if (mode === 'register' && regStep === 2) {
+                      setRegStep(1);
+                      setError('');
+                    } else {
+                      setError('');
+                      setStage('welcome');
+                    }
+                  }}
+                  style={styles.backCircle}
+                  activeOpacity={0.75}
+                  accessibilityLabel="Back"
+                >
+                  <Feather name="chevron-left" size={20} color="#F5F5F7" />
+                </TouchableOpacity>
+                <View style={styles.otpBadge}>
+                  <Feather name="shield" size={11} color="#93C5FD" />
+                  <Text style={styles.otpBadgeText}>Email OTP</Text>
+                </View>
+              </View>
 
-          <SegmentedTabs<AuthMode>
-            value={mode}
-            onChange={(m) => {
-              setMode(m);
-              setError('');
-              setRegStep(1);
-            }}
-            items={[
-              { key: 'login', label: 'Sign in (OTP)' },
-              { key: 'register', label: 'Register ISP' },
-            ]}
-          />
+              {/* Centered Apple-scale auth title */}
+              <View style={styles.authHeader}>
+                <Text style={styles.authTitle}>
+                  {mode === 'login' ? 'Sign In' : regStep === 1 ? 'Register ISP' : 'Check Email'}
+                </Text>
+                <Text style={styles.authSub}>
+                  {mode === 'login'
+                    ? 'Enter your registered email to receive a 6-digit code'
+                    : regStep === 1
+                    ? 'Create your white-label billing workspace'
+                    : `Enter the 6-digit code sent to ${ownerEmail}`}
+                </Text>
+              </View>
 
-          {mode === 'login' ? (
-            <>
-              <View style={styles.card}>
-                <View style={styles.field}>
-                  <Text style={styles.label}>Registered email address</Text>
-                  <View style={styles.inputWrap}>
-                    <Feather name="mail" size={15} color={colors.textMuted} />
+              {mode === 'login' ? (
+                <View style={styles.formStack}>
+                  {/* Floating glass input */}
+                  <View style={styles.glassInput}>
+                    <Feather name="mail" size={17} color="rgba(235,235,245,0.56)" />
                     <TextInput
-                      value={loginPhone}
+                      value={loginEmail}
                       onChangeText={(t) => {
-                        setLoginPhone(t);
+                        setLoginEmail(t);
                         if (loginOtpSent) {
                           setLoginOtpSent(false);
                           setLoginOtpCode('');
@@ -234,36 +400,32 @@ export const LoginScreen: React.FC = () => {
                       autoCapitalize="none"
                       autoCorrect={false}
                       keyboardType="email-address"
-                      placeholder="you@yourdomain.com"
-                      placeholderTextColor={colors.textMuted}
-                      style={styles.input}
+                      placeholder="Enter your email"
+                      placeholderTextColor="rgba(235,235,245,0.42)"
+                      style={styles.glassTextInput}
                       editable={!busy}
                     />
                   </View>
-                </View>
 
-                {loginOtpSent ? (
-                  <>
-                    {loginRolePreview ? (
-                      <Text style={styles.roleHint}>
-                        Verification code sent to {loginRolePreview}
-                      </Text>
-                    ) : null}
-
-                    {loginSandboxOtp ? (
-                      <View style={styles.sandboxOtpBox}>
-                        <Text style={styles.sandboxOtpLabel}>
-                          Sandbox OTP (Resend email not active yet):
+                  {loginOtpSent ? (
+                    <>
+                      {loginRolePreview ? (
+                        <Text style={styles.roleHint}>
+                          Code sent to {loginRolePreview}
                         </Text>
-                        <Text style={[styles.sandboxOtpCode, typography.tabular]}>
-                          {loginSandboxOtp}
-                        </Text>
-                      </View>
-                    ) : null}
+                      ) : null}
 
-                    <View style={styles.field}>
-                      <View style={styles.labelRow}>
-                        <Text style={styles.label}>6-digit verification code</Text>
+                      {loginSandboxOtp ? (
+                        <View style={styles.sandboxOtpBox}>
+                          <Text style={styles.sandboxOtpLabel}>Sandbox OTP:</Text>
+                          <Text style={[styles.sandboxOtpCode, typography.tabular]}>
+                            {loginSandboxOtp}
+                          </Text>
+                        </View>
+                      ) : null}
+
+                      <View style={styles.otpHeaderRow}>
+                        <Text style={styles.smallLabel}>6-digit code</Text>
                         <TouchableOpacity
                           disabled={cooldown > 0}
                           onPress={() => handleSendLoginOtp()}
@@ -271,13 +433,14 @@ export const LoginScreen: React.FC = () => {
                           <Text
                             style={[
                               styles.resendText,
-                              cooldown > 0 && { color: colors.textMuted },
+                              cooldown > 0 && { color: 'rgba(235,235,245,0.38)' },
                             ]}
                           >
                             {cooldown > 0 ? `Resend in ${cooldown}s` : 'Resend OTP'}
                           </Text>
                         </TouchableOpacity>
                       </View>
+
                       <TextInput
                         value={loginOtpCode}
                         onChangeText={(t) => {
@@ -287,812 +450,729 @@ export const LoginScreen: React.FC = () => {
                         keyboardType="number-pad"
                         maxLength={6}
                         placeholder="• • • • • •"
-                        placeholderTextColor={colors.textMuted}
-                        style={[styles.otpInput, typography.tabular]}
+                        placeholderTextColor="rgba(235,235,245,0.32)"
+                        style={[styles.glassOtpInput, typography.tabular]}
                         onSubmitEditing={handleVerifyLoginOtp}
                       />
+                    </>
+                  ) : null}
+
+                  {error ? (
+                    <View style={styles.errorBox}>
+                      <Feather name="alert-circle" size={14} color="#FCA5A5" />
+                      <Text style={styles.errorText}>{error}</Text>
                     </View>
-                  </>
-                ) : null}
+                  ) : null}
 
-                {error ? (
-                  <View style={styles.errorBox}>
-                    <Feather name="alert-circle" size={13} color={colors.unpaidText} />
-                    <Text style={styles.errorText}>{error}</Text>
+                  <View style={{ marginTop: 6 }}>
+                    {!loginOtpSent ? (
+                      <GradientPillButton
+                        label={busy ? 'Sending Code…' : 'Send Code'}
+                        icon="arrow-right"
+                        disabled={busy || !loginEmail.trim()}
+                        idPrefix="loginSendGrad"
+                        onPress={() => handleSendLoginOtp()}
+                      />
+                    ) : (
+                      <GradientPillButton
+                        label={busy ? 'Verifying…' : 'Verify & Sign In'}
+                        icon="lock"
+                        disabled={busy || loginOtpCode.length !== 6}
+                        idPrefix="loginVerifyGrad"
+                        onPress={handleVerifyLoginOtp}
+                      />
+                    )}
                   </View>
-                ) : null}
 
-                {!loginOtpSent ? (
-                  <TouchableOpacity
-                    onPress={() => handleSendLoginOtp()}
-                    disabled={busy}
-                    activeOpacity={0.82}
-                    style={[styles.submitBtn, busy && { opacity: 0.7 }]}
-                  >
-                    <Text style={styles.submitText}>
-                      {busy ? 'Generating OTP…' : 'Send OTP'}
-                    </Text>
-                    <Feather name="arrow-right" size={15} color={colors.textInverse} />
-                  </TouchableOpacity>
-                ) : (
-                  <TouchableOpacity
-                    onPress={handleVerifyLoginOtp}
-                    disabled={busy || loginOtpCode.length !== 6}
-                    activeOpacity={0.82}
-                    style={[
-                      styles.submitBtn,
-                      (busy || loginOtpCode.length !== 6) && { opacity: 0.5 },
-                    ]}
-                  >
-                    <Feather name="lock" size={14} color={colors.textInverse} />
-                    <Text style={styles.submitText}>Verify & Sign In</Text>
-                  </TouchableOpacity>
-                )}
-              </View>
-
-              {/* Subtle Sandbox Test Numbers Drawer */}
-              <View style={styles.demoWrap}>
-                <TouchableOpacity
-                  onPress={() => setShowSandboxList((v) => !v)}
-                  style={styles.demoToggle}
-                  activeOpacity={0.7}
-                >
-                  <Text style={styles.demoToggleText}>
-                    Local sandbox registered numbers
-                  </Text>
-                  <Feather
-                    name={showSandboxList ? 'chevron-up' : 'chevron-down'}
-                    size={13}
-                    color={colors.textMuted}
-                  />
-                </TouchableOpacity>
-
-                {showSandboxList ? (
-                  <View style={styles.demoCard}>
+                  <View style={styles.switchFooter}>
                     <TouchableOpacity
-                      onPress={() => handleSendLoginOtp(superAdmin.phone)}
-                      style={[styles.demoRow, styles.demoDivider]}
-                      activeOpacity={0.7}
+                      onPress={() => {
+                        setMode('register');
+                        setRegStep(1);
+                        setError('');
+                      }}
+                      activeOpacity={0.72}
+                      style={{ paddingVertical: 8 }}
                     >
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.demoName}>Super Admin</Text>
-                        <Text style={styles.demoRole}>Platform owner</Text>
-                      </View>
-                      <Text style={[styles.demoPhone, typography.tabular]}>
-                        +91 {superAdmin.phone}
+                      <Text style={styles.switchPrompt}>
+                        Don’t have an account?{' '}
+                        <Text style={styles.welcomeLinkAccent}>Register ISP</Text>
                       </Text>
                     </TouchableOpacity>
+                  </View>
 
-                    {tenants.map((t, idx) => (
+                  {/* Local sandbox helper shown ONLY when not connected to live prod API */}
+                  {!API_CONFIG.isConfigured ? (
+                    <View style={styles.demoWrap}>
                       <TouchableOpacity
-                        key={t.id}
-                        onPress={() => handleSendLoginOtp(t.settings.ownerPhone)}
-                        style={[
-                          styles.demoRow,
-                          idx < tenants.length - 1 && styles.demoDivider,
-                        ]}
-                        activeOpacity={0.7}
+                        onPress={() => setShowSandboxList((v) => !v)}
+                        style={styles.demoToggle}
                       >
+                        <Text style={styles.demoToggleText}>Local demo accounts</Text>
+                        <Feather
+                          name={showSandboxList ? 'chevron-up' : 'chevron-down'}
+                          size={13}
+                          color="rgba(235,235,245,0.45)"
+                        />
+                      </TouchableOpacity>
+                      {showSandboxList ? (
+                        <View style={styles.demoCard}>
+                          {tenants.map((t, idx) => (
+                            <TouchableOpacity
+                              key={t.id}
+                              onPress={() => handleSendLoginOtp(t.settings.ownerPhone)}
+                              style={[
+                                styles.demoRow,
+                                idx < tenants.length - 1 && styles.demoDivider,
+                              ]}
+                            >
+                              <Text style={styles.demoName}>{t.settings.businessName}</Text>
+                              <Text style={styles.demoPhone}>{t.settings.ownerPhone}</Text>
+                            </TouchableOpacity>
+                          ))}
+                        </View>
+                      ) : null}
+                    </View>
+                  ) : null}
+                </View>
+              ) : (
+                <View style={styles.formStack}>
+                  {/* Subtle 2-step indicator */}
+                  <View style={styles.stepsRow}>
+                    {[1, 2].map((n) => (
+                      <View
+                        key={n}
+                        style={[
+                          styles.stepBar,
+                          {
+                            backgroundColor:
+                              regStep >= n ? '#38BDF8' : 'rgba(255,255,255,0.14)',
+                          },
+                        ]}
+                      />
+                    ))}
+                  </View>
+
+                  {regStep === 1 ? (
+                    <>
+                      <View style={styles.brandPreviewGlass}>
+                        <BrandMark
+                          businessName={businessName || 'My ISP'}
+                          logoUri={logoUri}
+                          brandColor={brandColor}
+                          size={42}
+                          rounded={10}
+                        />
                         <View style={{ flex: 1 }}>
-                          <Text style={styles.demoName} numberOfLines={1}>
-                            {t.settings.businessName}
+                          <Text style={styles.previewName} numberOfLines={1}>
+                            {businessName.trim() || 'Your ISP Brand'}
                           </Text>
-                          <Text style={styles.demoRole}>
-                            Owner · {t.status.toUpperCase()}
+                          <Text style={[styles.previewSub, typography.tabular]}>
+                            Invoice prefix · {previewPrefix}-1001
                           </Text>
                         </View>
-                        <Text style={[styles.demoPhone, typography.tabular]}>
-                          {t.settings.ownerPhone}
-                        </Text>
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-                ) : null}
-              </View>
-            </>
-          ) : (
-            <View style={styles.card}>
-              {/* 2-step Progress Indicator (No payment required right now) */}
-              <View style={styles.stepsRow}>
-                {[
-                  { n: 1, label: 'Business' },
-                  { n: 2, label: 'Verify OTP' },
-                ].map((s) => (
-                  <View key={s.n} style={styles.stepItem}>
-                    <View
-                      style={[
-                        styles.stepDot,
-                        regStep >= s.n && { backgroundColor: brandColor, borderColor: brandColor },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.stepNum,
-                          regStep >= s.n && { color: '#FFFFFF' },
-                        ]}
-                      >
-                        {s.n}
-                      </Text>
-                    </View>
-                    <Text
-                      style={[
-                        styles.stepLbl,
-                        regStep === s.n && { color: colors.text, fontWeight: '700' },
-                      ]}
-                    >
-                      {s.label}
-                    </Text>
-                  </View>
-                ))}
-              </View>
+                        <TouchableOpacity
+                          onPress={async () => {
+                            const uri = await pickBrandLogo();
+                            if (uri) setLogoUri(uri);
+                          }}
+                          style={styles.logoBtn}
+                        >
+                          <Feather name="upload" size={12} color="#F5F5F7" />
+                          <Text style={styles.logoBtnText}>
+                            {logoUri ? 'Change' : 'Logo'}
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
 
-              {regStep === 1 ? (
-                <>
-                  <View style={styles.brandPreviewRow}>
-                    <BrandMark
-                      businessName={businessName || 'My ISP'}
-                      logoUri={logoUri}
-                      brandColor={brandColor}
-                      size={44}
-                      rounded={7}
-                    />
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.previewName} numberOfLines={1}>
-                        {businessName.trim() || 'Your ISP Brand'}
-                      </Text>
-                      <Text style={[styles.previewSub, typography.tabular]}>
-                        Invoice prefix: {previewPrefix}-1001
-                      </Text>
-                    </View>
+                      <View style={styles.swatchRow}>
+                        {BRAND_SWATCHES.map((sw) => (
+                          <TouchableOpacity
+                            key={sw.hex}
+                            onPress={() => setBrandColor(sw.hex)}
+                            style={[styles.swatch, { backgroundColor: sw.hex }]}
+                          >
+                            {brandColor === sw.hex ? (
+                              <Feather name="check" size={12} color="#FFFFFF" />
+                            ) : null}
+                          </TouchableOpacity>
+                        ))}
+                      </View>
+
+                      <View style={styles.glassInput}>
+                        <Feather name="globe" size={16} color="rgba(235,235,245,0.52)" />
+                        <TextInput
+                          value={businessName}
+                          onChangeText={setBusinessName}
+                          placeholder="ISP / Business name *"
+                          placeholderTextColor="rgba(235,235,245,0.42)"
+                          style={styles.glassTextInput}
+                        />
+                      </View>
+
+                      <View style={styles.twoCol}>
+                        <View style={[styles.glassInput, { flex: 1.15 }]}>
+                          <TextInput
+                            value={ownerName}
+                            onChangeText={setOwnerName}
+                            placeholder="Owner name *"
+                            placeholderTextColor="rgba(235,235,245,0.42)"
+                            style={styles.glassTextInput}
+                          />
+                        </View>
+                        <View style={[styles.glassInput, { flex: 0.9 }]}>
+                          <TextInput
+                            value={city}
+                            onChangeText={setCity}
+                            placeholder="City"
+                            placeholderTextColor="rgba(235,235,245,0.42)"
+                            style={styles.glassTextInput}
+                          />
+                        </View>
+                      </View>
+
+                      <View style={styles.glassInput}>
+                        <Feather name="mail" size={16} color="rgba(235,235,245,0.52)" />
+                        <TextInput
+                          value={ownerEmail}
+                          onChangeText={setOwnerEmail}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          keyboardType="email-address"
+                          placeholder="Owner email (for OTP login) *"
+                          placeholderTextColor="rgba(235,235,245,0.42)"
+                          style={styles.glassTextInput}
+                        />
+                      </View>
+
+                      <View style={styles.glassInput}>
+                        <Feather name="phone" size={16} color="rgba(235,235,245,0.52)" />
+                        <TextInput
+                          value={ownerPhone}
+                          onChangeText={setOwnerPhone}
+                          keyboardType="phone-pad"
+                          placeholder="WhatsApp / support mobile *"
+                          placeholderTextColor="rgba(235,235,245,0.42)"
+                          style={[styles.glassTextInput, typography.tabular]}
+                        />
+                      </View>
+
+                      <View style={styles.glassInput}>
+                        <Feather name="map-pin" size={16} color="rgba(235,235,245,0.52)" />
+                        <TextInput
+                          value={address}
+                          onChangeText={setAddress}
+                          placeholder="Office address (optional)"
+                          placeholderTextColor="rgba(235,235,245,0.42)"
+                          style={styles.glassTextInput}
+                        />
+                      </View>
+
+                      <View style={styles.gstBox}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.gstTitle}>Include GST on bills</Text>
+                          <Text style={styles.gstSub}>Optional — change anytime</Text>
+                        </View>
+                        <MinimalSwitch value={gstEnabled} onValueChange={setGstEnabled} />
+                      </View>
+
+                      {gstEnabled ? (
+                        <View style={styles.glassInput}>
+                          <TextInput
+                            value={gstin}
+                            onChangeText={setGstin}
+                            autoCapitalize="characters"
+                            placeholder="GSTIN (e.g. 29AABCS1429B1Z5)"
+                            placeholderTextColor="rgba(235,235,245,0.42)"
+                            style={[styles.glassTextInput, typography.tabular]}
+                          />
+                        </View>
+                      ) : null}
+
+                      <View style={styles.glassInput}>
+                        <TextInput
+                          value={tagline}
+                          onChangeText={setTagline}
+                          placeholder="Tagline (optional)"
+                          placeholderTextColor="rgba(235,235,245,0.42)"
+                          style={styles.glassTextInput}
+                        />
+                      </View>
+
+                      {error ? (
+                        <View style={styles.errorBox}>
+                          <Feather name="alert-circle" size={14} color="#FCA5A5" />
+                          <Text style={styles.errorText}>{error}</Text>
+                        </View>
+                      ) : null}
+
+                      <View style={{ marginTop: 4 }}>
+                        <GradientPillButton
+                          label={busy ? 'Sending Code…' : 'Continue'}
+                          icon="arrow-right"
+                          disabled={busy}
+                          idPrefix="regNextGrad"
+                          onPress={handleRegStep1Next}
+                        />
+                      </View>
+                    </>
+                  ) : (
+                    <>
+                      {regSandboxOtp ? (
+                        <View style={styles.sandboxOtpBox}>
+                          <Text style={styles.sandboxOtpLabel}>Sandbox OTP:</Text>
+                          <Text style={[styles.sandboxOtpCode, typography.tabular]}>
+                            {regSandboxOtp}
+                          </Text>
+                        </View>
+                      ) : null}
+
+                      <TextInput
+                        value={regOtpCode}
+                        onChangeText={(t) =>
+                          setRegOtpCode(t.replace(/[^\d]/g, '').slice(0, 6))
+                        }
+                        keyboardType="number-pad"
+                        maxLength={6}
+                        placeholder="• • • • • •"
+                        placeholderTextColor="rgba(235,235,245,0.32)"
+                        style={[styles.glassOtpInput, typography.tabular]}
+                      />
+
+                      {error ? (
+                        <View style={styles.errorBox}>
+                          <Feather name="alert-circle" size={14} color="#FCA5A5" />
+                          <Text style={styles.errorText}>{error}</Text>
+                        </View>
+                      ) : null}
+
+                      <GradientPillButton
+                        label={busy ? 'Launching…' : 'Verify & Launch Workspace'}
+                        icon="check-circle"
+                        disabled={busy || regOtpCode.length !== 6}
+                        idPrefix="regFinishGrad"
+                        onPress={handleCompleteRegistration}
+                      />
+                    </>
+                  )}
+
+                  <View style={styles.switchFooter}>
                     <TouchableOpacity
-                      onPress={async () => {
-                        const uri = await pickBrandLogo();
-                        if (uri) setLogoUri(uri);
+                      onPress={() => {
+                        setMode('login');
+                        setError('');
                       }}
-                      style={styles.logoBtn}
+                      activeOpacity={0.72}
+                      style={{ paddingVertical: 8 }}
                     >
-                      <Feather name="upload" size={12} color={colors.text} />
-                      <Text style={styles.logoBtnText}>
-                        {logoUri ? 'Change' : 'Logo'}
+                      <Text style={styles.switchPrompt}>
+                        Already have an account?{' '}
+                        <Text style={styles.welcomeLinkAccent}>Sign in</Text>
                       </Text>
                     </TouchableOpacity>
                   </View>
+                </View>
+              )}
 
-                  <View style={styles.swatchRow}>
-                    {BRAND_SWATCHES.map((sw) => (
-                      <TouchableOpacity
-                        key={sw.hex}
-                        onPress={() => setBrandColor(sw.hex)}
-                        style={[
-                          styles.swatch,
-                          { backgroundColor: sw.hex },
-                        ]}
-                      >
-                        {brandColor === sw.hex ? (
-                          <Feather name="check" size={12} color="#FFFFFF" />
-                        ) : null}
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-
-                  <View style={styles.field}>
-                    <Text style={styles.label}>ISP / Business name *</Text>
-                    <TextInput
-                      value={businessName}
-                      onChangeText={setBusinessName}
-                      placeholder="e.g. MetroNet Broadband"
-                      placeholderTextColor={colors.textMuted}
-                      style={styles.plainInput}
-                    />
-                  </View>
-
-                  <View style={styles.twoCol}>
-                    <View style={[styles.field, { flex: 1.1 }]}>
-                      <Text style={styles.label}>Owner name *</Text>
-                      <TextInput
-                        value={ownerName}
-                        onChangeText={setOwnerName}
-                        placeholder="Full name"
-                        placeholderTextColor={colors.textMuted}
-                        style={styles.plainInput}
-                      />
-                    </View>
-                    <View style={[styles.field, { flex: 1 }]}>
-                      <Text style={styles.label}>City</Text>
-                      <TextInput
-                        value={city}
-                        onChangeText={setCity}
-                        placeholder="City"
-                        placeholderTextColor={colors.textMuted}
-                        style={styles.plainInput}
-                      />
-                    </View>
-                  </View>
-
-                  <View style={styles.field}>
-                    <Text style={styles.label}>Owner email (for OTP login) *</Text>
-                    <TextInput
-                      value={ownerEmail}
-                      onChangeText={setOwnerEmail}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      keyboardType="email-address"
-                      placeholder="owner@yourisp.com"
-                      placeholderTextColor={colors.textMuted}
-                      style={styles.plainInput}
-                    />
-                  </View>
-
-                  <View style={styles.field}>
-                    <Text style={styles.label}>Owner mobile (WhatsApp & support) *</Text>
-                    <TextInput
-                      value={ownerPhone}
-                      onChangeText={setOwnerPhone}
-                      keyboardType="phone-pad"
-                      placeholder="10-digit mobile number"
-                      placeholderTextColor={colors.textMuted}
-                      style={[styles.plainInput, typography.tabular]}
-                    />
-                  </View>
-
-                  <View style={styles.field}>
-                    <Text style={styles.label}>Address (shown on bills)</Text>
-                    <TextInput
-                      value={address}
-                      onChangeText={setAddress}
-                      placeholder="Office street address"
-                      placeholderTextColor={colors.textMuted}
-                      style={styles.plainInput}
-                    />
-                  </View>
-
-                  <View style={styles.gstBox}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.label}>Include GST on bills</Text>
-                      <Text style={styles.demoRole}>Optional — can change anytime</Text>
-                    </View>
-                    <MinimalSwitch value={gstEnabled} onValueChange={setGstEnabled} />
-                  </View>
-
-                  {gstEnabled ? (
-                    <TextInput
-                      value={gstin}
-                      onChangeText={setGstin}
-                      autoCapitalize="characters"
-                      placeholder="GSTIN (e.g. 29AABCS1429B1Z5)"
-                      placeholderTextColor={colors.textMuted}
-                      style={[styles.plainInput, typography.tabular]}
-                    />
-                  ) : null}
-
-                  <TextInput
-                    value={tagline}
-                    onChangeText={setTagline}
-                    placeholder="Tagline (optional)"
-                    placeholderTextColor={colors.textMuted}
-                    style={styles.plainInput}
-                  />
-
-                  {error ? (
-                    <View style={styles.errorBox}>
-                      <Feather name="alert-circle" size={13} color={colors.unpaidText} />
-                      <Text style={styles.errorText}>{error}</Text>
-                    </View>
-                  ) : null}
-
-                  <TouchableOpacity
-                    onPress={handleRegStep1Next}
-                    style={[styles.submitBtn, { backgroundColor: brandColor }]}
-                  >
-                    <Text style={[styles.submitText, { color: '#FFFFFF' }]}>
-                      Continue · Verify Email
-                    </Text>
-                    <Feather name="arrow-right" size={15} color="#FFFFFF" />
-                  </TouchableOpacity>
-                </>
-              ) : null}
-
-              {regStep === 2 ? (
-                <>
-                  <Text style={styles.stepTitle}>Check your email</Text>
-                  <Text style={styles.stepDesc}>
-                    Enter the 6-digit OTP sent to {ownerEmail}. Your full ISP
-                    workspace activates immediately — no payment setup required right now.
-                  </Text>
-
-                  {regSandboxOtp ? (
-                    <View style={styles.sandboxOtpBox}>
-                      <Text style={styles.sandboxOtpLabel}>
-                        Sandbox OTP (Resend email not active yet):
-                      </Text>
-                      <Text style={[styles.sandboxOtpCode, typography.tabular]}>
-                        {regSandboxOtp}
-                      </Text>
-                    </View>
-                  ) : null}
-
-                  <TextInput
-                    value={regOtpCode}
-                    onChangeText={(t) => setRegOtpCode(t.replace(/[^\d]/g, '').slice(0, 6))}
-                    keyboardType="number-pad"
-                    maxLength={6}
-                    placeholder="• • • • • •"
-                    placeholderTextColor={colors.textMuted}
-                    style={[styles.otpInput, typography.tabular]}
-                  />
-
-                  {error ? (
-                    <View style={styles.errorBox}>
-                      <Feather name="alert-circle" size={13} color={colors.unpaidText} />
-                      <Text style={styles.errorText}>{error}</Text>
-                    </View>
-                  ) : null}
-
-                  <View style={styles.twoCol}>
-                    <TouchableOpacity
-                      onPress={() => setRegStep(1)}
-                      style={[styles.backBtn, { flex: 0.7 }]}
-                    >
-                      <Text style={styles.backBtnText}>Back</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      onPress={handleCompleteRegistration}
-                      disabled={busy || regOtpCode.length !== 6}
-                      style={[
-                        styles.submitBtn,
-                        { flex: 1.7, marginTop: 0, backgroundColor: brandColor },
-                        (busy || regOtpCode.length !== 6) && { opacity: 0.6 },
-                      ]}
-                    >
-                      <Feather name="check-circle" size={14} color="#FFFFFF" />
-                      <Text style={[styles.submitText, { color: '#FFFFFF' }]}>
-                        {busy ? 'Creating…' : 'Verify & Launch Workspace'}
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-                </>
-              ) : null}
-            </View>
+              <Text style={styles.legalFooter}>
+                Encrypted with OTP-only auth · Strict tenant isolation
+              </Text>
+            </ScrollView>
           )}
-        </ScrollView>
+        </Animated.View>
       </KeyboardAvoidingView>
     </View>
   );
 };
 
-const TimelineRow: React.FC<{
-  label: string;
-  value: string;
-  highlight?: boolean;
-}> = ({ label, value, highlight }) => (
-  <View style={styles.tRow}>
-    <Text style={styles.tKey}>{label}</Text>
-    <Text
-      style={[
-        styles.tVal,
-        typography.tabular,
-        highlight && { color: colors.accent },
-      ]}
-    >
-      {value}
-    </Text>
-  </View>
-);
-
 const styles = StyleSheet.create({
   outer: {
     flex: 1,
-    backgroundColor: Platform.OS === 'web' ? '#000000' : colors.bg,
+    backgroundColor: '#060811',
     alignItems: 'center',
   },
   shell: {
     flex: 1,
     width: '100%',
     maxWidth: 480,
-    backgroundColor: colors.bg,
-    ...(Platform.OS === 'web'
-      ? {
-          borderLeftWidth: 1,
-          borderRightWidth: 1,
-          borderColor: colors.border,
-        }
-      : {}),
   },
-  content: {
-    flexGrow: 1,
-    justifyContent: 'center',
-    paddingHorizontal: spacing.xl,
-    paddingVertical: spacing.xxl,
-    gap: spacing.lg,
+  /* --- WELCOME / GET STARTED --- */
+  welcomeContainer: {
+    flex: 1,
+    paddingHorizontal: spacing.xl + 4,
+    paddingTop: spacing.md,
+    paddingBottom: spacing.xl,
+    justifyContent: 'space-between',
   },
-  brandBlock: {
+  welcomeBrandRow: {
+    flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    justifyContent: 'center',
+    gap: 8,
   },
-  shieldPill: {
+  brandDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#38BDF8',
+  },
+  welcomeBrandText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: 'rgba(245,245,247,0.88)',
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+  },
+  welcomeHeroWrap: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  welcomeFooter: {
+    alignItems: 'center',
+    gap: 12,
+  },
+  welcomeHeadline: {
+    fontSize: 32,
+    lineHeight: 38,
+    fontWeight: '700',
+    color: '#FFFFFF',
+    textAlign: 'center',
+    letterSpacing: -0.9,
+  },
+  welcomeSub: {
+    fontSize: 14.5,
+    lineHeight: 21,
+    color: 'rgba(235, 235, 245, 0.62)',
+    textAlign: 'center',
+    paddingHorizontal: 10,
+    marginBottom: 8,
+  },
+  welcomeSecondaryBtn: {
+    paddingVertical: 10,
+  },
+  welcomeSecondaryText: {
+    fontSize: 13.5,
+    color: 'rgba(235, 235, 245, 0.60)',
+  },
+  welcomeLinkAccent: {
+    color: '#60A5FA',
+    fontWeight: '600',
+  },
+  /* --- GRADIENT PILL BUTTON --- */
+  gradBtnWrap: {
+    width: '100%',
+    height: 54,
+    borderRadius: 27,
+    overflow: 'hidden',
+    justifyContent: 'center',
+    alignItems: 'center',
+    shadowColor: '#2563EB',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.42,
+    shadowRadius: 20,
+    elevation: 8,
+  },
+  gradBtnContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  gradBtnText: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#FFFFFF',
+    letterSpacing: -0.2,
+  },
+  /* --- AUTH SCREEN --- */
+  authContent: {
+    flexGrow: 1,
+    paddingHorizontal: spacing.xl + 4,
+    paddingTop: spacing.sm,
+    paddingBottom: spacing.xxl,
+    gap: 20,
+  },
+  authTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  backCircle: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.16)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  otpBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: colors.accentSoft,
-    paddingHorizontal: 9,
-    paddingVertical: 3,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
     borderRadius: radius.pill,
+    backgroundColor: 'rgba(37, 99, 235, 0.16)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(96, 165, 250, 0.34)',
+  },
+  otpBadgeText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: '#93C5FD',
+  },
+  authHeader: {
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 8,
     marginBottom: 4,
   },
-  shieldPillText: {
-    fontSize: 10.5,
-    fontWeight: '600',
-    color: colors.accent,
-    letterSpacing: 0.2,
-  },
-  brand: {
-    fontSize: 25,
+  authTitle: {
+    fontSize: 30,
     fontWeight: '700',
-    color: colors.text,
-    letterSpacing: -0.6,
-    textAlign: 'center',
+    color: '#FFFFFF',
+    letterSpacing: -0.8,
   },
-  tagline: {
-    fontSize: 12.5,
-    color: colors.textMuted,
+  authSub: {
+    fontSize: 14,
+    lineHeight: 20,
+    color: 'rgba(235, 235, 245, 0.60)',
     textAlign: 'center',
+    paddingHorizontal: 12,
   },
-  card: {
-    backgroundColor: colors.surface,
-    borderRadius: radius.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: spacing.xl,
+  formStack: {
     gap: 13,
   },
-  field: {
-    gap: 5,
-  },
-  labelRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  label: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: colors.textSecondary,
-  },
-  resendText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: colors.accent,
-  },
-  inputWrap: {
+  glassInput: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 9,
-    height: 44,
-    paddingHorizontal: 12,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surfaceSubtle,
+    gap: 11,
+    height: 52,
+    paddingHorizontal: 16,
+    borderRadius: 16,
+    backgroundColor: 'rgba(255, 255, 255, 0.07)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255, 255, 255, 0.16)',
   },
-  ccPrefix: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: colors.textSecondary,
-  },
-  vDivider: {
-    width: 1,
-    height: 20,
-    backgroundColor: colors.borderStrong,
-  },
-  input: {
+  glassTextInput: {
     flex: 1,
-    fontSize: 15,
-    color: colors.text,
+    fontSize: 15.5,
+    color: '#FFFFFF',
     paddingVertical: 0,
   },
-  plainInput: {
-    height: 40,
-    paddingHorizontal: 11,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surfaceSubtle,
-    fontSize: 13.5,
-    color: colors.text,
-  },
-  otpInput: {
-    height: 48,
-    paddingHorizontal: 14,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-    backgroundColor: colors.surfaceSubtle,
-    fontSize: 22,
+  glassOtpInput: {
+    height: 56,
+    paddingHorizontal: 16,
+    borderRadius: 16,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(96, 165, 250, 0.42)',
+    fontSize: 24,
     fontWeight: '700',
-    letterSpacing: 8,
+    letterSpacing: 10,
     textAlign: 'center',
-    color: colors.text,
+    color: '#FFFFFF',
+  },
+  otpHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 2,
+    paddingHorizontal: 4,
+  },
+  smallLabel: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: 'rgba(235,235,245,0.68)',
+  },
+  resendText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: '#60A5FA',
   },
   roleHint: {
-    fontSize: 12,
-    fontWeight: '500',
-    color: colors.textSecondary,
-  },
-  sandboxOtpBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    paddingHorizontal: 11,
-    paddingVertical: 8,
-    borderRadius: radius.sm,
-    backgroundColor: colors.dueBg,
-    borderWidth: 1,
-    borderColor: 'rgba(234, 106, 44, 0.34)',
-  },
-  sandboxOtpLabel: {
-    fontSize: 11,
-    color: colors.dueText,
-    flex: 1,
-  },
-  sandboxOtpCode: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: colors.text,
-    letterSpacing: 1.5,
-  },
-  errorBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    backgroundColor: colors.unpaidBg,
-    borderRadius: radius.sm,
-    paddingHorizontal: 11,
-    paddingVertical: 8,
-  },
-  errorText: {
     fontSize: 12.5,
-    fontWeight: '500',
-    color: colors.unpaidText,
-    flex: 1,
-  },
-  submitBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    height: 46,
-    borderRadius: radius.md,
-    backgroundColor: colors.accent,
-    marginTop: 2,
-  },
-  submitText: {
-    fontSize: 14.5,
-    fontWeight: '600',
-    color: colors.textInverse,
-  },
-  backBtn: {
-    height: 46,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.surfaceSubtle,
-  },
-  backBtnText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: colors.textSecondary,
+    color: 'rgba(147, 197, 253, 0.90)',
+    paddingHorizontal: 4,
   },
   stepsRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingBottom: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
+    gap: 8,
+    marginBottom: 4,
   },
-  stepItem: {
+  stepBar: {
+    flex: 1,
+    height: 3.5,
+    borderRadius: 2,
+  },
+  brandPreviewGlass: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-  },
-  stepDot: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  stepNum: {
-    fontSize: 10.5,
-    fontWeight: '700',
-    color: colors.textMuted,
-  },
-  stepLbl: {
-    fontSize: 11.5,
-    color: colors.textMuted,
-  },
-  stepTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: colors.text,
-  },
-  stepDesc: {
-    fontSize: 12.5,
-    color: colors.textMuted,
-    marginTop: -6,
-  },
-  brandPreviewRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
+    gap: 12,
+    padding: 12,
+    borderRadius: 16,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.14)',
   },
   previewName: {
-    fontSize: 14.5,
-    fontWeight: '700',
-    color: colors.text,
+    fontSize: 15,
+    fontWeight: '600',
+    color: '#FFFFFF',
   },
   previewSub: {
-    fontSize: 11,
-    color: colors.textMuted,
+    fontSize: 11.5,
+    color: 'rgba(235,235,245,0.52)',
   },
   logoBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 9,
-    paddingVertical: 6,
-    borderRadius: radius.sm,
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-    backgroundColor: colors.surfaceSubtle,
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: radius.pill,
+    backgroundColor: 'rgba(255,255,255,0.10)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.18)',
   },
   logoBtnText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '600',
-    color: colors.text,
+    color: '#FFFFFF',
   },
   swatchRow: {
     flexDirection: 'row',
-    gap: 9,
+    gap: 10,
+    paddingVertical: 2,
+    justifyContent: 'center',
   },
   swatch: {
-    width: 26,
-    height: 26,
-    borderRadius: 6,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.18)',
   },
   twoCol: {
     flexDirection: 'row',
-    gap: 9,
+    gap: 10,
   },
   gstBox: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surfaceSubtle,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 16,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.14)',
   },
-  mandateSummary: {
-    backgroundColor: colors.surfaceSubtle,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: 14,
-    gap: 6,
+  gstTitle: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#F5F5F7',
   },
-  mandateTop: {
+  gstSub: {
+    fontSize: 11.5,
+    color: 'rgba(235,235,245,0.50)',
+  },
+  sandboxOtpBox: {
     flexDirection: 'row',
+    alignItems: 'center',
     justifyContent: 'space-between',
-    alignItems: 'baseline',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255, 159, 10, 0.14)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255, 159, 10, 0.35)',
   },
-  mandatePlan: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: colors.text,
+  sandboxOtpLabel: {
+    fontSize: 12,
+    color: '#FDBA74',
   },
-  mandatePrice: {
+  sandboxOtpCode: {
     fontSize: 16,
     fontWeight: '700',
-    color: colors.text,
+    color: '#FFFFFF',
+    letterSpacing: 2,
   },
-  mandateSub: {
-    fontSize: 11.5,
-    color: colors.textMuted,
-  },
-  mandateTimeline: {
-    marginTop: 8,
-    paddingTop: 10,
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
-    gap: 6,
-  },
-  tRow: {
+  errorBox: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
-  },
-  tKey: {
-    fontSize: 12,
-    color: colors.textSecondary,
-  },
-  tVal: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: colors.text,
-  },
-  agreeRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 9,
-  },
-  checkBox: {
-    width: 18,
-    height: 18,
-    borderRadius: 4,
-    borderWidth: 1.5,
-    borderColor: colors.borderStrong,
     alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 1,
+    gap: 8,
+    backgroundColor: 'rgba(255, 69, 58, 0.14)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255, 69, 58, 0.32)',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
   },
-  agreeText: {
-    fontSize: 11.5,
-    color: colors.textSecondary,
-    lineHeight: 16,
+  errorText: {
+    fontSize: 13,
+    fontWeight: '500',
+    color: '#FCA5A5',
     flex: 1,
+  },
+  switchFooter: {
+    alignItems: 'center',
+    marginTop: 6,
+  },
+  switchPrompt: {
+    fontSize: 13.5,
+    color: 'rgba(235, 235, 245, 0.62)',
+  },
+  legalFooter: {
+    marginTop: 'auto',
+    paddingTop: 18,
+    textAlign: 'center',
+    fontSize: 11.5,
+    color: 'rgba(235, 235, 245, 0.38)',
   },
   demoWrap: {
     gap: 8,
+    marginTop: 8,
   },
   demoToggle: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 5,
-    paddingVertical: 4,
   },
   demoToggleText: {
     fontSize: 12,
-    fontWeight: '500',
-    color: colors.textMuted,
+    color: 'rgba(235,235,245,0.46)',
   },
   demoCard: {
-    backgroundColor: colors.surface,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.border,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.12)',
     overflow: 'hidden',
   },
   demoRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    justifyContent: 'space-between',
     paddingHorizontal: 14,
     paddingVertical: 10,
   },
   demoDivider: {
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: 'rgba(255,255,255,0.10)',
   },
   demoName: {
     fontSize: 13,
     fontWeight: '600',
-    color: colors.text,
-  },
-  demoRole: {
-    fontSize: 11,
-    color: colors.textMuted,
+    color: '#F5F5F7',
   },
   demoPhone: {
     fontSize: 12,
-    fontWeight: '600',
-    color: colors.accent,
+    color: '#60A5FA',
   },
 });
