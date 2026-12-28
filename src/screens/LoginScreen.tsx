@@ -27,6 +27,10 @@ import { BRAND_SWATCHES } from '../types/crm';
 import { radius, spacing, typography } from '../theme/tokens';
 import { BrandMark } from '../components/BrandMark';
 import { MinimalSwitch } from '../components/MinimalPrimitives';
+import {
+  OtpVerificationCard,
+  OtpVisualStatus,
+} from '../components/OtpVerificationCard';
 import { pickBrandLogo } from '../utils/logoPicker';
 import { derivePrefix } from '../utils/format';
 
@@ -104,6 +108,7 @@ export const LoginScreen: React.FC = () => {
     verifyLoginOtp,
     requestRegistrationOtp,
     completeRegistrationWithMandate,
+    commitPendingSession,
   } = useCRM();
 
   const [stage, setStage] = useState<ScreenStage>('welcome');
@@ -159,14 +164,15 @@ export const LoginScreen: React.FC = () => {
 
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const autoVerifiedCodeRef = useRef<string | null>(null);
+  const [loginOtpStatus, setLoginOtpStatus] = useState<OtpVisualStatus>('idle');
+  const [regOtpStatus, setRegOtpStatus] = useState<OtpVisualStatus>('idle');
+  const successTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  /** Extracts a clean 6-digit OTP even when pasting a full email sentence. */
-  const extractOtp6 = (raw: string): string => {
-    const match = raw.match(/\b(\d{6})\b/);
-    if (match) return match[1];
-    return raw.replace(/[^\d]/g, '').slice(0, 6);
-  };
+  useEffect(() => {
+    return () => {
+      if (successTimerRef.current) clearTimeout(successTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -177,7 +183,7 @@ export const LoginScreen: React.FC = () => {
   const handleSendLoginOtp = async (override?: string) => {
     setError('');
     setBusy(true);
-    autoVerifiedCodeRef.current = null;
+    setLoginOtpStatus('idle');
     const target = (override ?? loginEmail).trim();
     const res = await requestLoginOtp(target);
     setBusy(false);
@@ -196,12 +202,25 @@ export const LoginScreen: React.FC = () => {
 
   const handleVerifyLoginOtp = async (codeOverride?: string) => {
     const code = (codeOverride ?? loginOtpCode).trim();
-    if (code.length !== 6 || busy) return;
+    if (code.length !== 6 || busy || loginOtpStatus === 'success') return;
     setError('');
     setBusy(true);
-    const res = await verifyLoginOtp(loginEmail, code);
+    setLoginOtpStatus('verifying');
+    const res = await verifyLoginOtp(loginEmail, code, { deferSession: true });
     setBusy(false);
-    if (!res.ok) setError(res.error ?? 'Verification failed.');
+    if (!res.ok) {
+      setLoginOtpStatus('error');
+      setError(res.error ?? 'Verification failed.');
+      setTimeout(() => {
+        setLoginOtpCode('');
+        setLoginOtpStatus('idle');
+      }, 450);
+      return;
+    }
+    setLoginOtpStatus('success');
+    successTimerRef.current = setTimeout(() => {
+      commitPendingSession();
+    }, 1250);
   };
 
   const handleRegStep1Next = async () => {
@@ -231,6 +250,7 @@ export const LoginScreen: React.FC = () => {
     }
     setRegSandboxOtp(res.sandboxOtp ?? null);
     setRegOtpCode('');
+    setRegOtpStatus('idle');
     setCooldown(res.cooldownSeconds ?? 30);
     setRegStep(2);
   };
@@ -242,8 +262,9 @@ export const LoginScreen: React.FC = () => {
       setError('Enter the 6-digit OTP sent to your email.');
       return;
     }
-    if (busy) return;
+    if (busy || regOtpStatus === 'success') return;
     setBusy(true);
+    setRegOtpStatus('verifying');
     const res = await completeRegistrationWithMandate(
       {
         businessName,
@@ -260,10 +281,23 @@ export const LoginScreen: React.FC = () => {
         gstin: gstEnabled ? gstin : '',
       },
       code,
-      ''
+      '',
+      { deferSession: true }
     );
     setBusy(false);
-    if (!res.ok) setError(res.error ?? 'Registration failed.');
+    if (!res.ok) {
+      setRegOtpStatus('error');
+      setError(res.error ?? 'Registration failed.');
+      setTimeout(() => {
+        setRegOtpCode('');
+        setRegOtpStatus('idle');
+      }, 450);
+      return;
+    }
+    setRegOtpStatus('success');
+    successTimerRef.current = setTimeout(() => {
+      commitPendingSession();
+    }, 1250);
   };
 
   const previewPrefix = derivePrefix(businessName || 'My ISP', 'ISP');
@@ -427,120 +461,86 @@ export const LoginScreen: React.FC = () => {
 
               {mode === 'login' ? (
                 <View style={styles.formStack}>
-                  {/* Floating glass input */}
-                  <View style={styles.glassInput}>
-                    <Feather name="mail" size={17} color="rgba(235,235,245,0.56)" />
-                    <TextInput
-                      value={loginEmail}
-                      onChangeText={(t) => {
-                        setLoginEmail(t);
-                        if (loginOtpSent) {
-                          setLoginOtpSent(false);
-                          setLoginOtpCode('');
-                          setLoginSandboxOtp(null);
-                        }
-                        if (error) setError('');
-                      }}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      keyboardType="email-address"
-                      placeholder="Enter your email"
-                      placeholderTextColor="rgba(235,235,245,0.42)"
-                      style={styles.glassTextInput}
-                      editable={!busy}
-                    />
-                  </View>
-
-                  {loginOtpSent ? (
+                  {!loginOtpSent ? (
                     <>
-                      {loginRolePreview ? (
-                        <Text style={styles.roleHint}>
-                          Code sent to {loginRolePreview}
-                        </Text>
-                      ) : null}
+                      {/* Floating glass input */}
+                      <View style={styles.glassInput}>
+                        <Feather name="mail" size={17} color="rgba(235,235,245,0.56)" />
+                        <TextInput
+                          value={loginEmail}
+                          onChangeText={(t) => {
+                            setLoginEmail(t);
+                            if (error) setError('');
+                          }}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          keyboardType="email-address"
+                          placeholder="Enter your email"
+                          placeholderTextColor="rgba(235,235,245,0.42)"
+                          style={styles.glassTextInput}
+                          editable={!busy}
+                        />
+                      </View>
 
-                      {loginSandboxOtp ? (
-                        <View style={styles.sandboxOtpBox}>
-                          <Text style={styles.sandboxOtpLabel}>Sandbox OTP:</Text>
-                          <Text style={[styles.sandboxOtpCode, typography.tabular]}>
-                            {loginSandboxOtp}
-                          </Text>
+                      {error ? (
+                        <View style={styles.errorBox}>
+                          <Feather name="alert-circle" size={14} color="#FCA5A5" />
+                          <Text style={styles.errorText}>{error}</Text>
                         </View>
                       ) : null}
 
-                      <View style={styles.otpHeaderRow}>
-                        <Text style={styles.smallLabel}>6-digit code</Text>
-                        <TouchableOpacity
-                          disabled={cooldown > 0}
+                      <View style={{ marginTop: 6 }}>
+                        <GradientPillButton
+                          label={busy ? 'Sending Code…' : 'Send Code'}
+                          icon="arrow-right"
+                          disabled={busy || !loginEmail.trim()}
+                          idPrefix="loginSendGrad"
                           onPress={() => handleSendLoginOtp()}
+                        />
+                      </View>
+                    </>
+                  ) : (
+                    <>
+                      <OtpVerificationCard
+                        value={loginOtpCode}
+                        onChange={(digits) => {
+                          setLoginOtpCode(digits);
+                          if (error) setError('');
+                          if (loginOtpStatus === 'error') setLoginOtpStatus('idle');
+                        }}
+                        onComplete={(digits) => handleVerifyLoginOtp(digits)}
+                        status={loginOtpStatus}
+                        title="Let’s verify your email"
+                        subtitle={
+                          loginRolePreview
+                            ? `Code sent to ${loginRolePreview}`
+                            : `Enter the 6-digit code sent to ${loginEmail}`
+                        }
+                        error={error}
+                        cooldown={cooldown}
+                        onResend={() => handleSendLoginOtp()}
+                        sandboxOtp={loginSandboxOtp}
+                      />
+
+                      {loginOtpStatus !== 'verifying' && loginOtpStatus !== 'success' ? (
+                        <TouchableOpacity
+                          onPress={() => {
+                            setLoginOtpSent(false);
+                            setLoginOtpCode('');
+                            setLoginOtpStatus('idle');
+                            setLoginSandboxOtp(null);
+                            setError('');
+                          }}
+                          activeOpacity={0.72}
+                          style={{ alignSelf: 'center', paddingVertical: 6 }}
                         >
-                          <Text
-                            style={[
-                              styles.resendText,
-                              cooldown > 0 && { color: 'rgba(235,235,245,0.38)' },
-                            ]}
-                          >
-                            {cooldown > 0 ? `Resend in ${cooldown}s` : 'Resend OTP'}
+                          <Text style={styles.switchPrompt}>
+                            Use a different email
                           </Text>
                         </TouchableOpacity>
-                      </View>
-
-                      <TextInput
-                        value={loginOtpCode}
-                        onChangeText={(t) => {
-                          const code = extractOtp6(t);
-                          setLoginOtpCode(code);
-                          if (error) setError('');
-                          if (code.length < 6) {
-                            autoVerifiedCodeRef.current = null;
-                          } else if (!busy && autoVerifiedCodeRef.current !== code) {
-                            autoVerifiedCodeRef.current = code;
-                            handleVerifyLoginOtp(code);
-                          }
-                        }}
-                        keyboardType="number-pad"
-                        textContentType="oneTimeCode"
-                        autoComplete="one-time-code"
-                        importantForAutofill="yes"
-                        autoFocus
-                        maxLength={32}
-                        placeholder="• • • • • •"
-                        placeholderTextColor="rgba(235,235,245,0.32)"
-                        style={[styles.glassOtpInput, typography.tabular]}
-                        onSubmitEditing={() => handleVerifyLoginOtp()}
-                      />
-                      <Text style={styles.otpHint}>
-                        Tap the code suggestion above your keyboard or paste it — verifies automatically.
-                      </Text>
+                      ) : null}
                     </>
-                  ) : null}
-
-                  {error ? (
-                    <View style={styles.errorBox}>
-                      <Feather name="alert-circle" size={14} color="#FCA5A5" />
-                      <Text style={styles.errorText}>{error}</Text>
-                    </View>
-                  ) : null}
-
-                  <View style={{ marginTop: 6 }}>
-                    {!loginOtpSent ? (
-                      <GradientPillButton
-                        label={busy ? 'Sending Code…' : 'Send Code'}
-                        icon="arrow-right"
-                        disabled={busy || !loginEmail.trim()}
-                        idPrefix="loginSendGrad"
-                        onPress={() => handleSendLoginOtp()}
-                      />
-                    ) : (
-                      <GradientPillButton
-                        label={busy ? 'Verifying…' : 'Verify & Sign In'}
-                        icon="lock"
-                        disabled={busy || loginOtpCode.length !== 6}
-                        idPrefix="loginVerifyGrad"
-                        onPress={() => handleVerifyLoginOtp()}
-                      />
-                    )}
-                  </View>
+                  )}
 
                   <View style={styles.switchFooter}>
                     <TouchableOpacity
@@ -775,59 +775,22 @@ export const LoginScreen: React.FC = () => {
                       </View>
                     </>
                   ) : (
-                    <>
-                      {regSandboxOtp ? (
-                        <View style={styles.sandboxOtpBox}>
-                          <Text style={styles.sandboxOtpLabel}>Sandbox OTP:</Text>
-                          <Text style={[styles.sandboxOtpCode, typography.tabular]}>
-                            {regSandboxOtp}
-                          </Text>
-                        </View>
-                      ) : null}
-
-                      <TextInput
-                        value={regOtpCode}
-                        onChangeText={(t) => {
-                          const code = extractOtp6(t);
-                          setRegOtpCode(code);
-                          if (error) setError('');
-                          if (code.length < 6) {
-                            autoVerifiedCodeRef.current = null;
-                          } else if (!busy && autoVerifiedCodeRef.current !== code) {
-                            autoVerifiedCodeRef.current = code;
-                            handleCompleteRegistration(code);
-                          }
-                        }}
-                        keyboardType="number-pad"
-                        textContentType="oneTimeCode"
-                        autoComplete="one-time-code"
-                        importantForAutofill="yes"
-                        autoFocus
-                        maxLength={32}
-                        placeholder="• • • • • •"
-                        placeholderTextColor="rgba(235,235,245,0.32)"
-                        style={[styles.glassOtpInput, typography.tabular]}
-                        onSubmitEditing={() => handleCompleteRegistration()}
-                      />
-                      <Text style={styles.otpHint}>
-                        Tap the code suggestion above your keyboard or paste it — verifies automatically.
-                      </Text>
-
-                      {error ? (
-                        <View style={styles.errorBox}>
-                          <Feather name="alert-circle" size={14} color="#FCA5A5" />
-                          <Text style={styles.errorText}>{error}</Text>
-                        </View>
-                      ) : null}
-
-                      <GradientPillButton
-                        label={busy ? 'Launching…' : 'Verify & Launch Workspace'}
-                        icon="check-circle"
-                        disabled={busy || regOtpCode.length !== 6}
-                        idPrefix="regFinishGrad"
-                        onPress={() => handleCompleteRegistration()}
-                      />
-                    </>
+                    <OtpVerificationCard
+                      value={regOtpCode}
+                      onChange={(digits) => {
+                        setRegOtpCode(digits);
+                        if (error) setError('');
+                        if (regOtpStatus === 'error') setRegOtpStatus('idle');
+                      }}
+                      onComplete={(digits) => handleCompleteRegistration(digits)}
+                      status={regOtpStatus}
+                      title="Verify your workspace"
+                      subtitle={`Code sent to ${ownerEmail.trim().toLowerCase()}`}
+                      error={error}
+                      cooldown={cooldown}
+                      onResend={() => handleRegStep1Next()}
+                      sandboxOtp={regSandboxOtp}
+                    />
                   )}
 
                   <View style={styles.switchFooter}>

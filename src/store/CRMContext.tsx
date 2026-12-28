@@ -242,7 +242,8 @@ interface CRMContextValue {
   }>;
   verifyLoginOtp: (
     phone: string,
-    code: string
+    code: string,
+    options?: { deferSession?: boolean }
   ) => Promise<{ ok: boolean; error?: string }>;
   requestRegistrationOtp: (phone: string) => Promise<{
     ok: boolean;
@@ -253,8 +254,10 @@ interface CRMContextValue {
   completeRegistrationWithMandate: (
     input: RegisterTenantInput,
     otpCode: string,
-    mandateUpiHandle: string
+    mandateUpiHandle: string,
+    options?: { deferSession?: boolean }
   ) => Promise<{ ok: boolean; error?: string }>;
+  commitPendingSession: () => void;
   logout: () => Promise<void>;
   unlockWithBiometrics: () => Promise<boolean>;
   updateSecurityPrefs: (patch: Partial<SecurityPreferences>) => void;
@@ -373,6 +376,11 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
   const otpChallengesRef = useRef<Map<string, PendingOtpChallenge>>(new Map());
   const lockoutMapRef = useRef<Map<string, number>>(new Map());
   const billHistoryCacheRef = useRef<Map<string, Bill>>(new Map());
+  const pendingSessionRef = useRef<{
+    session: AuthSession;
+    role: ActiveRole;
+    toastMsg?: string;
+  } | null>(null);
 
   const dismissToast = useCallback(() => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -406,6 +414,19 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
     },
     []
   );
+
+  const commitPendingSession = useCallback(() => {
+    const pending = pendingSessionRef.current;
+    if (!pending) return;
+    pendingSessionRef.current = null;
+    setSession(pending.session);
+    setImpersonatingTenantId(null);
+    setLockedByBiometrics(false);
+    setActiveRoleState(pending.role);
+    if (pending.toastMsg) {
+      showToast(pending.toastMsg);
+    }
+  }, [showToast]);
 
   const appendAudit = useCallback(
     (
@@ -694,7 +715,11 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
 
   // 2. Verify OTP & Create Encrypted Session
   const verifyLoginOtp = useCallback(
-    async (rawIdentifier: string, rawCode: string) => {
+    async (
+      rawIdentifier: string,
+      rawCode: string,
+      options?: { deferSession?: boolean }
+    ) => {
       const trimmed = rawIdentifier.trim();
       const key = trimmed.includes('@')
         ? trimmed.toLowerCase()
@@ -715,16 +740,20 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
             signedInAt: remote.session.signedInAt,
             expiresAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
           };
-          setSession(nextSession);
-          setImpersonatingTenantId(null);
-          setLockedByBiometrics(false);
-          setActiveRoleState(
+          const nextRole: ActiveRole =
             remote.session.role === 'collector' && remote.session.collectorId
               ? { type: 'collector', collectorId: remote.session.collectorId }
-              : { type: 'admin' }
-          );
+              : { type: 'admin' };
           await syncFromRemote(remote.session.role, remote.token);
           hapticSuccess();
+          if (options?.deferSession) {
+            pendingSessionRef.current = { session: nextSession, role: nextRole };
+          } else {
+            setSession(nextSession);
+            setImpersonatingTenantId(null);
+            setLockedByBiometrics(false);
+            setActiveRoleState(nextRole);
+          }
           return { ok: true };
         } catch (err: any) {
           return { ok: false, error: err?.message || 'Invalid OTP.' };
@@ -788,14 +817,10 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
         expiresAt,
       };
 
-      setSession(nextSession);
-      setImpersonatingTenantId(null);
-      setLockedByBiometrics(false);
-      setActiveRoleState(
+      const nextRole: ActiveRole =
         match.role === 'collector'
           ? { type: 'collector', collectorId: match.collector.id }
-          : { type: 'admin' }
-      );
+          : { type: 'admin' };
       appendAudit(
         'Signed in via verified OTP',
         match.role,
@@ -803,6 +828,14 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
         nextSession.tenantId
       );
       hapticSuccess();
+      if (options?.deferSession) {
+        pendingSessionRef.current = { session: nextSession, role: nextRole };
+      } else {
+        setSession(nextSession);
+        setImpersonatingTenantId(null);
+        setLockedByBiometrics(false);
+        setActiveRoleState(nextRole);
+      }
       return { ok: true };
     },
     [appendAudit, resolveAccountByPhone, securityPrefs.sessionTimeoutMinutes]
@@ -864,7 +897,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
     async (
       input: RegisterTenantInput,
       otpCode: string,
-      mandateUpiHandle: string
+      mandateUpiHandle: string,
+      options?: { deferSession?: boolean }
     ) => {
       const digits = normalizePhoneDigits(input.ownerPhone);
       const emailNorm = input.ownerEmail?.trim().toLowerCase() || '';
@@ -879,7 +913,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
           });
           await secureSetItem(SECURE_JWT_KEY, remote.token);
           await syncFromRemote('admin', remote.token);
-          setSession({
+          const nextSession: AuthSession = {
             authenticated: true,
             sessionToken: remote.token,
             tenantId: remote.tenantId,
@@ -888,11 +922,20 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
             role: 'admin',
             signedInAt: new Date().toISOString(),
             expiresAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
-          });
-          setActiveRoleState({ type: 'admin' });
-          setLockedByBiometrics(false);
+          };
           hapticSuccess();
-          showToast('ISP workspace ready · Full plan unlocked');
+          if (options?.deferSession) {
+            pendingSessionRef.current = {
+              session: nextSession,
+              role: { type: 'admin' },
+              toastMsg: 'ISP workspace ready · Full plan unlocked',
+            };
+          } else {
+            setSession(nextSession);
+            setActiveRoleState({ type: 'admin' });
+            setLockedByBiometrics(false);
+            showToast('ISP workspace ready · Full plan unlocked');
+          }
           return { ok: true };
         } catch (err: any) {
           return { ok: false, error: err?.message || 'Registration failed.' };
@@ -935,9 +978,6 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
       };
 
       setTenants((list) => [...list, workspace]);
-      setSession(nextSession);
-      setActiveRoleState({ type: 'admin' });
-      setLockedByBiometrics(false);
       appendAudit(
         `Registered ISP "${workspace.settings.businessName}" · Full plan unlocked`,
         'admin',
@@ -945,7 +985,18 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
         workspace.id
       );
       hapticSuccess();
-      showToast('ISP workspace ready · Full plan unlocked');
+      if (options?.deferSession) {
+        pendingSessionRef.current = {
+          session: nextSession,
+          role: { type: 'admin' },
+          toastMsg: 'ISP workspace ready · Full plan unlocked',
+        };
+      } else {
+        setSession(nextSession);
+        setActiveRoleState({ type: 'admin' });
+        setLockedByBiometrics(false);
+        showToast('ISP workspace ready · Full plan unlocked');
+      }
       return { ok: true };
     },
     [appendAudit, showToast]
@@ -2337,6 +2388,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
       verifyLoginOtp,
       requestRegistrationOtp,
       completeRegistrationWithMandate,
+      commitPendingSession,
       logout,
       unlockWithBiometrics,
       updateSecurityPrefs,
@@ -2406,6 +2458,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
       verifyLoginOtp,
       requestRegistrationOtp,
       completeRegistrationWithMandate,
+      commitPendingSession,
       logout,
       unlockWithBiometrics,
       updateSecurityPrefs,
