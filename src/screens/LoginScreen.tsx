@@ -159,6 +159,14 @@ export const LoginScreen: React.FC = () => {
 
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const autoVerifiedCodeRef = useRef<string | null>(null);
+
+  /** Extracts a clean 6-digit OTP even when pasting a full email sentence. */
+  const extractOtp6 = (raw: string): string => {
+    const match = raw.match(/\b(\d{6})\b/);
+    if (match) return match[1];
+    return raw.replace(/[^\d]/g, '').slice(0, 6);
+  };
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -169,6 +177,7 @@ export const LoginScreen: React.FC = () => {
   const handleSendLoginOtp = async (override?: string) => {
     setError('');
     setBusy(true);
+    autoVerifiedCodeRef.current = null;
     const target = (override ?? loginEmail).trim();
     const res = await requestLoginOtp(target);
     setBusy(false);
@@ -479,11 +488,14 @@ export const LoginScreen: React.FC = () => {
                       <TextInput
                         value={loginOtpCode}
                         onChangeText={(t) => {
-                          const digits = t.replace(/[^\d]/g, '').slice(0, 6);
-                          setLoginOtpCode(digits);
+                          const code = extractOtp6(t);
+                          setLoginOtpCode(code);
                           if (error) setError('');
-                          if (digits.length === 6) {
-                            handleVerifyLoginOtp(digits);
+                          if (code.length < 6) {
+                            autoVerifiedCodeRef.current = null;
+                          } else if (!busy && autoVerifiedCodeRef.current !== code) {
+                            autoVerifiedCodeRef.current = code;
+                            handleVerifyLoginOtp(code);
                           }
                         }}
                         keyboardType="number-pad"
@@ -491,12 +503,15 @@ export const LoginScreen: React.FC = () => {
                         autoComplete="one-time-code"
                         importantForAutofill="yes"
                         autoFocus
-                        maxLength={6}
+                        maxLength={32}
                         placeholder="• • • • • •"
                         placeholderTextColor="rgba(235,235,245,0.32)"
                         style={[styles.glassOtpInput, typography.tabular]}
                         onSubmitEditing={() => handleVerifyLoginOtp()}
                       />
+                      <Text style={styles.otpHint}>
+                        Tap the code suggestion above your keyboard or paste it — verifies automatically.
+                      </Text>
                     </>
                   ) : null}
 
@@ -773,11 +788,14 @@ export const LoginScreen: React.FC = () => {
                       <TextInput
                         value={regOtpCode}
                         onChangeText={(t) => {
-                          const digits = t.replace(/[^\d]/g, '').slice(0, 6);
-                          setRegOtpCode(digits);
+                          const code = extractOtp6(t);
+                          setRegOtpCode(code);
                           if (error) setError('');
-                          if (digits.length === 6) {
-                            handleCompleteRegistration(digits);
+                          if (code.length < 6) {
+                            autoVerifiedCodeRef.current = null;
+                          } else if (!busy && autoVerifiedCodeRef.current !== code) {
+                            autoVerifiedCodeRef.current = code;
+                            handleCompleteRegistration(code);
                           }
                         }}
                         keyboardType="number-pad"
@@ -785,12 +803,15 @@ export const LoginScreen: React.FC = () => {
                         autoComplete="one-time-code"
                         importantForAutofill="yes"
                         autoFocus
-                        maxLength={6}
+                        maxLength={32}
                         placeholder="• • • • • •"
                         placeholderTextColor="rgba(235,235,245,0.32)"
                         style={[styles.glassOtpInput, typography.tabular]}
                         onSubmitEditing={() => handleCompleteRegistration()}
                       />
+                      <Text style={styles.otpHint}>
+                        Tap the code suggestion above your keyboard or paste it — verifies automatically.
+                      </Text>
 
                       {error ? (
                         <View style={styles.errorBox}>
@@ -1160,6 +1181,13 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#FFFFFF',
     letterSpacing: 2,
+  },
+  otpHint: {
+    fontSize: 11.5,
+    color: 'rgba(235,235,245,0.48)',
+    textAlign: 'center',
+    lineHeight: 16,
+    marginTop: -2,
   },
   errorBox: {
     flexDirection: 'row',
