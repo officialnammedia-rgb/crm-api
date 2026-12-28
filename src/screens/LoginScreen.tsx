@@ -159,6 +159,14 @@ export const LoginScreen: React.FC = () => {
 
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const autoVerifiedCodeRef = useRef<string | null>(null);
+
+  /** Extracts a clean 6-digit OTP even when pasting a full email sentence. */
+  const extractOtp6 = (raw: string): string => {
+    const match = raw.match(/\b(\d{6})\b/);
+    if (match) return match[1];
+    return raw.replace(/[^\d]/g, '').slice(0, 6);
+  };
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -169,6 +177,7 @@ export const LoginScreen: React.FC = () => {
   const handleSendLoginOtp = async (override?: string) => {
     setError('');
     setBusy(true);
+    autoVerifiedCodeRef.current = null;
     const target = (override ?? loginEmail).trim();
     const res = await requestLoginOtp(target);
     setBusy(false);
@@ -185,10 +194,12 @@ export const LoginScreen: React.FC = () => {
     setCooldown(res.cooldownSeconds ?? 30);
   };
 
-  const handleVerifyLoginOtp = async () => {
+  const handleVerifyLoginOtp = async (codeOverride?: string) => {
+    const code = (codeOverride ?? loginOtpCode).trim();
+    if (code.length !== 6) return;
     setError('');
     setBusy(true);
-    const res = await verifyLoginOtp(loginEmail, loginOtpCode);
+    const res = await verifyLoginOtp(loginEmail, code);
     setBusy(false);
     if (!res.ok) setError(res.error ?? 'Verification failed.');
   };
@@ -224,9 +235,10 @@ export const LoginScreen: React.FC = () => {
     setRegStep(2);
   };
 
-  const handleCompleteRegistration = async () => {
+  const handleCompleteRegistration = async (codeOverride?: string) => {
+    const finalCode = (codeOverride ?? regOtpCode).trim();
     setError('');
-    if (regOtpCode.trim().length !== 6) {
+    if (finalCode.length !== 6) {
       setError('Enter the 6-digit OTP sent to your email.');
       return;
     }
@@ -246,7 +258,7 @@ export const LoginScreen: React.FC = () => {
         gstEnabled,
         gstin: gstEnabled ? gstin : '',
       },
-      regOtpCode.trim(),
+      finalCode,
       ''
     );
     setBusy(false);
@@ -475,16 +487,33 @@ export const LoginScreen: React.FC = () => {
                       <TextInput
                         value={loginOtpCode}
                         onChangeText={(t) => {
-                          setLoginOtpCode(t.replace(/[^\d]/g, '').slice(0, 6));
+                          const code = extractOtp6(t);
+                          setLoginOtpCode(code);
                           if (error) setError('');
+                          if (code.length < 6) {
+                            autoVerifiedCodeRef.current = null;
+                          } else if (
+                            !busy &&
+                            autoVerifiedCodeRef.current !== code
+                          ) {
+                            autoVerifiedCodeRef.current = code;
+                            handleVerifyLoginOtp(code);
+                          }
                         }}
                         keyboardType="number-pad"
-                        maxLength={6}
+                        textContentType="oneTimeCode"
+                        autoComplete="one-time-code"
+                        importantForAutofill="yes"
+                        autoFocus
+                        maxLength={32}
                         placeholder="• • • • • •"
                         placeholderTextColor="rgba(235,235,245,0.32)"
                         style={[styles.glassOtpInput, typography.tabular]}
-                        onSubmitEditing={handleVerifyLoginOtp}
+                        onSubmitEditing={() => handleVerifyLoginOtp()}
                       />
+                      <Text style={styles.otpHint}>
+                        Tap the code suggestion above your keyboard or paste it — verifies automatically.
+                      </Text>
                     </>
                   ) : null}
 
@@ -510,7 +539,7 @@ export const LoginScreen: React.FC = () => {
                         icon="lock"
                         disabled={busy || loginOtpCode.length !== 6}
                         idPrefix="loginVerifyGrad"
-                        onPress={handleVerifyLoginOtp}
+                        onPress={() => handleVerifyLoginOtp()}
                       />
                     )}
                   </View>
@@ -760,15 +789,33 @@ export const LoginScreen: React.FC = () => {
 
                       <TextInput
                         value={regOtpCode}
-                        onChangeText={(t) =>
-                          setRegOtpCode(t.replace(/[^\d]/g, '').slice(0, 6))
-                        }
+                        onChangeText={(t) => {
+                          const code = extractOtp6(t);
+                          setRegOtpCode(code);
+                          if (error) setError('');
+                          if (code.length < 6) {
+                            autoVerifiedCodeRef.current = null;
+                          } else if (
+                            !busy &&
+                            autoVerifiedCodeRef.current !== code
+                          ) {
+                            autoVerifiedCodeRef.current = code;
+                            handleCompleteRegistration(code);
+                          }
+                        }}
                         keyboardType="number-pad"
-                        maxLength={6}
+                        textContentType="oneTimeCode"
+                        autoComplete="one-time-code"
+                        importantForAutofill="yes"
+                        autoFocus
+                        maxLength={32}
                         placeholder="• • • • • •"
                         placeholderTextColor="rgba(235,235,245,0.32)"
                         style={[styles.glassOtpInput, typography.tabular]}
                       />
+                      <Text style={styles.otpHint}>
+                        Tap the code suggestion above your keyboard or paste it — verifies automatically.
+                      </Text>
 
                       {error ? (
                         <View style={styles.errorBox}>
@@ -782,7 +829,7 @@ export const LoginScreen: React.FC = () => {
                         icon="check-circle"
                         disabled={busy || regOtpCode.length !== 6}
                         idPrefix="regFinishGrad"
-                        onPress={handleCompleteRegistration}
+                        onPress={() => handleCompleteRegistration()}
                       />
                     </>
                   )}
@@ -1138,6 +1185,13 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#FFFFFF',
     letterSpacing: 2,
+  },
+  otpHint: {
+    fontSize: 11.5,
+    color: 'rgba(235,235,245,0.48)',
+    textAlign: 'center',
+    lineHeight: 16,
+    marginTop: -2,
   },
   errorBox: {
     flexDirection: 'row',
