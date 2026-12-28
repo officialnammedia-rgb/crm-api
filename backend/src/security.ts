@@ -115,8 +115,15 @@ export async function dispatchEmailOtp(
 
   const actionText =
     purpose === 'register'
-      ? `Your ${config.platformName} verification code is ${code}. Use it to finish setting up your ISP billing workspace.`
-      : `Your ${config.platformName} sign-in code is ${code}. Use it to sign in to your workspace.`;
+      ? 'Use this verification code to finish setting up your ISP billing workspace.'
+      : 'Use this one-time code to sign in to your workspace.';
+
+  const plainText = [
+    `${code} is your ${config.platformName} verification code.`,
+    '',
+    actionText,
+    'Expires in 5 minutes. Never share this code with anyone.',
+  ].join('\n');
 
   const html = `<!doctype html>
 <html>
@@ -125,12 +132,11 @@ export async function dispatchEmailOtp(
       <p style="margin:0 0 6px;font-size:11px;letter-spacing:1.2px;text-transform:uppercase;color:#a1a1aa;font-weight:600;">${config.platformName} Security</p>
       <h1 style="margin:0 0 12px;font-size:20px;font-weight:700;color:#ffffff;">Verification Code</h1>
       <p style="margin:0 0 22px;font-size:14px;line-height:1.5;color:#a1a1aa;">${actionText}</p>
-      <div style="background:#09090b;border:1px solid #3f3f46;border-radius:12px;padding:18px;text-align:center;margin-bottom:14px;">
-        <span style="font-size:34px;font-weight:700;letter-spacing:8px;color:#ffffff;font-variant-numeric:tabular-nums;user-select:all;-webkit-user-select:all;">${code}</span>
+      <div style="background:#09090b;border:1px solid #3f3f46;border-radius:12px;padding:18px;text-align:center;margin-bottom:20px;">
+        <span style="font-size:32px;font-weight:700;letter-spacing:8px;color:#ffffff;font-variant-numeric:tabular-nums;">${code}</span>
       </div>
-      <p style="margin:0 0 18px;font-size:11.5px;text-align:center;color:#71717a;">Tap the code to select &amp; copy it in one tap.</p>
       <p style="margin:0;font-size:12px;line-height:1.5;color:#71717a;">
-        This code expires in <strong>5 minutes</strong>. If you did not request it, you can safely ignore this email — never share this code with anyone.
+        Your code is <strong>${code}</strong>. It expires in <strong>5 minutes</strong>. If you did not request it, you can safely ignore this email — never share this code with anyone.
       </p>
     </div>
   </body>
@@ -148,7 +154,7 @@ export async function dispatchEmailOtp(
         to: [normalizeEmail(toEmail)],
         subject,
         html,
-        text: `${actionText}\n\nVerification code: ${code}\nExpires in 5 minutes. Never share this code.`,
+        text: plainText,
       }),
     });
     if (res.ok) {
