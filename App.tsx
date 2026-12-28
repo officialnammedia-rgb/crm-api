@@ -14,12 +14,8 @@ import { Feather } from '@expo/vector-icons';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CRMProvider, useCRM } from './src/store/CRMContext';
 import { ThemeProvider, useTheme } from './src/theme/ThemeContext';
-import { colors, radius } from './src/theme/tokens';
+import { colors, radius, shadow } from './src/theme/tokens';
 import { CustomerFilter } from './src/types/crm';
-import {
-  LiquidGlassDock,
-  ScrollEdgeGlassFade,
-} from './src/components/LiquidGlassDock';
 import { LoginScreen } from './src/screens/LoginScreen';
 import { SuperAdminScreen } from './src/screens/SuperAdminScreen';
 import { OverviewScreen } from './src/screens/OverviewScreen';
@@ -49,6 +45,92 @@ import {
 import { ToastBar } from './src/components/MinimalPrimitives';
 
 type TabKey = 'overview' | 'customers' | 'team' | 'more';
+
+/**
+ * Cross-fading dock icon with soft diffused glow (never hard-swapped).
+ * Tuned to 200ms per Doherty Threshold (<400ms perceived instant response).
+ */
+const CrossFadeDockItem: React.FC<{
+  icon: keyof typeof Feather.glyphMap;
+  label: string;
+  active: boolean;
+  isDark: boolean;
+  onPress: () => void;
+}> = ({ icon, label, active, isDark, onPress }) => {
+  const anim = useRef(new Animated.Value(active ? 1 : 0)).current;
+
+  useEffect(() => {
+    Animated.timing(anim, {
+      toValue: active ? 1 : 0,
+      duration: 210,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [active]);
+
+  const activeScale = anim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.88, 1.04],
+  });
+  const inactiveOpacity = anim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [1, 0],
+  });
+
+  return (
+    <TouchableOpacity
+      onPress={onPress}
+      style={styles.dockItem}
+      activeOpacity={0.78}
+      accessibilityLabel={label}
+      accessibilityRole="tab"
+      accessibilityState={{ selected: active }}
+    >
+      {/* Cross-fading soft translucent pill halo */}
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          styles.dockHalo,
+          {
+            opacity: anim,
+            transform: [{ scale: activeScale }],
+            backgroundColor: isDark
+              ? 'rgba(255, 255, 255, 0.14)'
+              : 'rgba(17, 19, 21, 0.09)',
+            borderColor: isDark
+              ? 'rgba(255, 255, 255, 0.16)'
+              : 'rgba(17, 19, 21, 0.08)',
+          },
+        ]}
+      />
+      {/* Inactive layer fading out */}
+      <Animated.View
+        pointerEvents="none"
+        style={[styles.dockIconLayer, { opacity: inactiveOpacity }]}
+      >
+        <Feather
+          name={icon}
+          size={19}
+          color={isDark ? 'rgba(245,245,247,0.44)' : 'rgba(17,19,21,0.42)'}
+        />
+      </Animated.View>
+      {/* Active layer fading in with gentle scale */}
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          styles.dockIconLayer,
+          { opacity: anim, transform: [{ scale: activeScale }] },
+        ]}
+      >
+        <Feather
+          name={icon}
+          size={19}
+          color={isDark ? '#FFFFFF' : '#111315'}
+        />
+      </Animated.View>
+    </TouchableOpacity>
+  );
+};
 
 function AppShell() {
   const insets = useSafeAreaInsets();
@@ -296,17 +378,35 @@ function AppShell() {
           ) : null}
         </Animated.View>
 
-        {/* Scroll-edge ambient fade + Apple Liquid Glass floating dock */}
-        <ScrollEdgeGlassFade isDark={isDark} height={dockBottom + 86} />
-        <LiquidGlassDock
-          tabs={tabs}
-          activeKey={tab}
-          isDark={isDark}
-          bottomInset={dockBottom}
-          onSelect={setTab}
-        />
+        {/* Floating Pill Dock with Cross-Fading Icons & Soft Halo */}
+        <View pointerEvents="box-none" style={[styles.dockAnchor, { bottom: dockBottom }]}>
+          <View
+            style={[
+              styles.floatingDock,
+              {
+                backgroundColor: isDark
+                  ? 'rgba(18, 19, 25, 0.90)'
+                  : 'rgba(255, 255, 255, 0.92)',
+                borderColor: isDark
+                  ? 'rgba(255, 255, 255, 0.14)'
+                  : 'rgba(17, 19, 21, 0.10)',
+              },
+            ]}
+          >
+            {tabs.map((t) => (
+              <CrossFadeDockItem
+                key={t.key}
+                icon={t.icon}
+                label={t.label}
+                active={tab === t.key}
+                isDark={isDark}
+                onPress={() => setTab(t.key)}
+              />
+            ))}
+          </View>
+        </View>
 
-        <ToastBar toast={toast} bottomOffset={dockBottom + 80} />
+        <ToastBar toast={toast} bottomOffset={dockBottom + 74} />
       </View>
 
       {/* Modals */}
@@ -533,5 +633,44 @@ const styles = StyleSheet.create({
   },
   screenArea: {
     flex: 1,
+  },
+  dockAnchor: {
+    position: 'absolute',
+    left: 22,
+    right: 22,
+    alignItems: 'center',
+  },
+  floatingDock: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    width: '100%',
+    maxWidth: 340,
+    height: 60,
+    paddingHorizontal: 8,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    ...shadow.floating,
+  },
+  dockItem: {
+    flex: 1,
+    height: 44,
+    borderRadius: radius.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dockHalo: {
+    position: 'absolute',
+    top: 0,
+    right: 2,
+    bottom: 0,
+    left: 2,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  dockIconLayer: {
+    position: 'absolute',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });
