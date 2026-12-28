@@ -1403,6 +1403,52 @@ app.delete('/v1/customers/:id', { preHandler: requireTenantOwner }, async (req, 
   });
 });
 
+app.get('/v1/customers/:id/bills', { preHandler: requireTenantMember }, async (req, reply) => {
+  const { id } = req.params as { id: string };
+  if (!isValidUuid(id)) return reply.code(400).send({ error: 'Invalid customer ID' });
+
+  const q = req.query as { months?: string; status?: string };
+  const parsedMonths = Number(q?.months ?? 12);
+  const months = Number.isFinite(parsedMonths)
+    ? Math.max(1, Math.min(24, Math.floor(parsedMonths)))
+    : 12;
+  const statusFilter =
+    q?.status === 'paid' || q?.status === 'void' ? q.status : null;
+  const tenantId = req.auth!.tenant_id!;
+
+  return withScope({ role: req.auth!.app_role, tenantId }, async (client) => {
+    const actor = await loadActiveActor(client, req.auth!);
+    if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+
+    const custRes = await client.query(
+      `SELECT id, collector_id, area_id FROM public.customers WHERE id = $1`,
+      [id]
+    );
+    const customer = custRes.rows[0];
+    if (!customer) return reply.code(404).send({ error: 'Customer not found' });
+    if (!collectorCanAccessCustomer(actor, customer)) {
+      return reply.code(403).send({ error: 'Customer outside assigned zones' });
+    }
+
+    const params: any[] = [id, months];
+    let statusClause = '';
+    if (statusFilter) {
+      params.push(statusFilter);
+      statusClause = ` AND status = $3`;
+    }
+
+    const bRes = await client.query(
+      `SELECT * FROM public.bills
+       WHERE customer_id = $1
+         AND issued_date >= (current_date - make_interval(months => $2))${statusClause}
+       ORDER BY issued_at DESC`,
+      params
+    );
+
+    return { ok: true, customerId: id, months, bills: bRes.rows };
+  });
+});
+
 app.post('/v1/customers/:id/pay', { preHandler: requireTenantMember }, async (req, reply) => {
   const { id } = req.params as { id: string };
   if (!isValidUuid(id)) return reply.code(400).send({ error: 'Invalid customer ID' });

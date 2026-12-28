@@ -256,6 +256,7 @@ create table if not exists public.bills (
   foreign key (tenant_id, customer_id) references public.customers(tenant_id, id) on delete cascade
 );
 create index if not exists idx_bills_tenant on public.bills (tenant_id, issued_at desc);
+create index if not exists idx_bills_tenant_customer_date on public.bills (tenant_id, customer_id, issued_date desc, issued_at desc);
 
 -- 10. Payment Ledger (composite tenant-safe FKs)
 create table if not exists public.payments (

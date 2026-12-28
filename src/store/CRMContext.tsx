@@ -289,6 +289,7 @@ interface CRMContextValue {
   getCollector: (id: string) => Collector | undefined;
   getCustomer: (id: string) => Customer | undefined;
   getBill: (id: string) => Bill | undefined;
+  fetchCustomerBills: (customerId: string, months?: number) => Promise<Bill[]>;
 
   // CRM Actions
   markCustomerPaid: (
@@ -371,6 +372,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const otpChallengesRef = useRef<Map<string, PendingOtpChallenge>>(new Map());
   const lockoutMapRef = useRef<Map<string, number>>(new Map());
+  const billHistoryCacheRef = useRef<Map<string, Bill>>(new Map());
 
   const dismissToast = useCallback(() => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -958,6 +960,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
     setLockedByBiometrics(false);
     setSession(null);
     setActiveRoleState({ type: 'admin' });
+    billHistoryCacheRef.current.clear();
     await Promise.all([
       secureDeleteItem(SECURE_SESSION_KEY).catch(() => {}),
       secureDeleteItem(SECURE_JWT_KEY).catch(() => {}),
@@ -1189,18 +1192,55 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
     (id: string) => customers.find((c) => c.id === id),
     [customers]
   );
-  const getBill = useCallback((id: string) => bills.find((b) => b.id === id), [bills]);
+  const getBill = useCallback(
+    (id: string) => bills.find((b) => b.id === id) ?? billHistoryCacheRef.current.get(id),
+    [bills]
+  );
+
+  const fetchCustomerBills = useCallback(
+    async (customerId: string, months = 12): Promise<Bill[]> => {
+      const cutoffDate = new Date();
+      cutoffDate.setMonth(cutoffDate.getMonth() - months);
+      const cutoffIso = cutoffDate.toISOString().slice(0, 10);
+      const localFallback = () =>
+        bills
+          .filter(
+            (b) => b.customerId === customerId && b.issuedDate >= cutoffIso
+          )
+          .sort((a, b) => (b.issuedAt || b.issuedDate).localeCompare(a.issuedAt || a.issuedDate));
+
+      if (!API_CONFIG.isConfigured || session?.role === 'superadmin') {
+        return localFallback();
+      }
+
+      try {
+        const res = await api.fetchCustomerBills(customerId, months);
+        const mapped = (res?.bills || []).map(mapBill);
+        for (const b of mapped) {
+          billHistoryCacheRef.current.set(b.id, b);
+        }
+        return mapped;
+      } catch {
+        return localFallback();
+      }
+    },
+    [bills, session?.role]
+  );
 
   const sendBillOnWhatsApp = useCallback(
     async (billId: string) => {
-      const bill = bills.find((b) => b.id === billId);
+      const bill = bills.find((b) => b.id === billId) ?? billHistoryCacheRef.current.get(billId);
       if (!bill) return;
+      const sentAt = new Date().toISOString();
       const msg = buildBillWhatsAppMessage(bill, settings);
       await openWhatsAppChat(bill.customerPhone, msg, settings.countryCode);
+      if (billHistoryCacheRef.current.has(billId)) {
+        billHistoryCacheRef.current.set(billId, { ...bill, whatsappSentAt: sentAt });
+      }
       updateTenant((t) => ({
         ...t,
         bills: t.bills.map((b) =>
-          b.id === billId ? { ...b, whatsappSentAt: new Date().toISOString() } : b
+          b.id === billId ? { ...b, whatsappSentAt: sentAt } : b
         ),
       }));
       if (API_CONFIG.isConfigured && session?.role !== 'superadmin') {
@@ -2261,6 +2301,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
     setLockedByBiometrics(false);
     setSession(null);
     setActiveRoleState({ type: 'admin' });
+    billHistoryCacheRef.current.clear();
     await Promise.all([
       AsyncStorage.removeItem(DATA_STORAGE_KEY).catch(() => {}),
       secureDeleteItem(SECURE_SESSION_KEY).catch(() => {}),
@@ -2314,6 +2355,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
       getCollector,
       getCustomer,
       getBill,
+      fetchCustomerBills,
       markCustomerPaid,
       markCustomerUnpaid,
       toggleCustomerQuick,
@@ -2382,6 +2424,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
       getCollector,
       getCustomer,
       getBill,
+      fetchCustomerBills,
       markCustomerPaid,
       markCustomerUnpaid,
       toggleCustomerQuick,

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   Linking,
   Platform,
@@ -12,7 +13,7 @@ import {
 import { Feather } from '@expo/vector-icons';
 import { useCRM } from '../store/CRMContext';
 import { colors, radius, spacing, typography } from '../theme/tokens';
-import { PaymentMode, PLAN_TERMS, PlanTermMonths } from '../types/crm';
+import { Bill, PaymentMode, PLAN_TERMS, PlanTermMonths } from '../types/crm';
 import {
   addDaysISO,
   formatDueLabel,
@@ -30,7 +31,8 @@ import {
   SheetModal,
 } from '../components/MinimalPrimitives';
 
-type DetailTab = 'billing' | 'details' | 'history';
+type DetailTab = 'billing' | 'details' | 'bills';
+type BillFilter = 'all' | 'paid' | 'void';
 
 interface CustomerDetailModalProps {
   customerId: string | null;
@@ -57,6 +59,7 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
     getArea,
     getPlan,
     getCollector,
+    fetchCustomerBills,
     markCustomerPaid,
     markCustomerUnpaid,
     recordAdvance,
@@ -72,6 +75,9 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
   const [advInput, setAdvInput] = useState('');
   const [advMode, setAdvMode] = useState<PaymentMode>('offline');
   const [advNote, setAdvNote] = useState('');
+  const [clientBills, setClientBills] = useState<Bill[]>([]);
+  const [billsLoading, setBillsLoading] = useState(false);
+  const [billFilter, setBillFilter] = useState<BillFilter>('all');
 
   const customer = customerId ? getCustomer(customerId) : undefined;
   const plan = customer ? getPlan(customer.planId) : undefined;
@@ -85,6 +91,27 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
     }
   }, [customer?.id, customer?.termMonths, customer?.monthlyAmount]);
 
+  useEffect(() => {
+    if (!customerId) {
+      setClientBills([]);
+      setBillFilter('all');
+      setBillsLoading(false);
+      return;
+    }
+    let active = true;
+    setBillsLoading(true);
+    fetchCustomerBills(customerId, 12)
+      .then((rows) => {
+        if (active) setClientBills(rows);
+      })
+      .finally(() => {
+        if (active) setBillsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [customerId, customer?.status, customer?.latestBillId, fetchCustomerBills]);
+
   const draftBaseAmount = plan ? plan.price * billTermDraft : customer?.monthlyAmount ?? 0;
   const draftNum = Number(billAmountDraft);
   const draftDiscount =
@@ -92,20 +119,46 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
       ? Math.max(0, draftBaseAmount - Math.round(draftNum))
       : 0;
 
-  const history = useMemo(
+  const advancePayments = useMemo(
     () =>
       customer
-        ? payments.filter((p) => p.customerId === customer.id).slice(0, 12)
+        ? payments
+            .filter((p) => p.customerId === customer.id && p.kind === 'advance')
+            .slice(0, 12)
         : [],
     [customer, payments]
+  );
+
+  const hasVoidBills = useMemo(
+    () => clientBills.some((b) => b.status === 'void'),
+    [clientBills]
+  );
+
+  const filteredClientBills = useMemo(() => {
+    if (billFilter === 'all') return clientBills;
+    return clientBills.filter((b) => b.status === billFilter);
+  }, [clientBills, billFilter]);
+
+  const totalPaid12m = useMemo(
+    () =>
+      clientBills
+        .filter((b) => b.status === 'paid')
+        .reduce((sum, b) => sum + b.amount, 0),
+    [clientBills]
+  );
+
+  const paidBillCount12m = useMemo(
+    () => clientBills.filter((b) => b.status === 'paid').length,
+    [clientBills]
   );
 
   const latestBill = useMemo(
     () =>
       customer?.latestBillId
-        ? bills.find((b) => b.id === customer.latestBillId)
+        ? bills.find((b) => b.id === customer.latestBillId) ??
+          clientBills.find((b) => b.id === customer.latestBillId)
         : undefined,
-    [customer, bills]
+    [customer, bills, clientBills]
   );
 
   if (!customer) return null;
@@ -215,7 +268,7 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
         items={[
           { key: 'billing', label: 'Billing' },
           { key: 'details', label: 'Details' },
-          { key: 'history', label: `History (${history.length})` },
+          { key: 'bills', label: `Bills (${clientBills.length})` },
         ]}
       />
 
@@ -624,45 +677,165 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
         </View>
       ) : null}
 
-      {tab === 'history' ? (
-        <HairlineCard padded={false}>
-          {history.length === 0 ? (
-            <Text style={styles.emptyHist}>No transactions logged yet.</Text>
-          ) : (
-            history.map((p, idx) => (
-              <TouchableOpacity
-                key={p.id}
-                disabled={!p.billId}
-                onPress={() => {
-                  if (p.billId) {
-                    onClose();
-                    onOpenBill(p.billId);
-                  }
-                }}
-                activeOpacity={0.7}
-                style={[
-                  styles.histRow,
-                  idx < history.length - 1 && styles.rowBorder,
-                ]}
-              >
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.histTitle}>
-                    {p.kind === 'advance' ? 'Advance' : 'Monthly Bill'} ·{' '}
-                    {p.mode === 'online' ? 'Online' : 'Offline'}
-                  </Text>
-                  <Text style={styles.histDate}>
-                    {formatShortDate(p.date)}
-                    {p.note ? ` · ${p.note}` : ''}
-                    {p.billId ? ' · Tap for receipt' : ''}
+      {tab === 'bills' ? (
+        <View style={styles.tabStack}>
+          {/* Past 12 Months Summary */}
+          <HairlineCard>
+            <View style={styles.billsHeaderRow}>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={styles.microLabel}>Past 12 months</Text>
+                <Text style={[styles.billsTotalAmt, typography.tabular]}>
+                  {formatCurrency(totalPaid12m, settings.currencySymbol)}
+                </Text>
+              </View>
+              <View style={styles.billsCountBadge}>
+                <Text style={[styles.billsCountText, typography.tabular]}>
+                  {paidBillCount12m} paid {paidBillCount12m === 1 ? 'bill' : 'bills'}
+                </Text>
+              </View>
+            </View>
+            {hasVoidBills ? (
+              <View style={styles.billsFilterRow}>
+                {(['all', 'paid', 'void'] as BillFilter[]).map((f) => (
+                  <PillChip
+                    key={f}
+                    label={f === 'all' ? 'All' : f === 'paid' ? 'Paid' : 'Void'}
+                    compact
+                    active={billFilter === f}
+                    onPress={() => setBillFilter(f)}
+                  />
+                ))}
+              </View>
+            ) : null}
+          </HairlineCard>
+
+          <HairlineCard padded={false}>
+            {billsLoading && clientBills.length === 0 ? (
+              <View style={styles.billsLoading}>
+                <ActivityIndicator size="small" color={colors.textMuted} />
+                <Text style={styles.emptyHist}>Loading past 12 months…</Text>
+              </View>
+            ) : filteredClientBills.length === 0 ? (
+              <Text style={styles.emptyHist}>
+                No bills issued in the last 12 months.
+              </Text>
+            ) : (
+              filteredClientBills.map((b, idx) => {
+                const isVoid = b.status === 'void';
+                return (
+                  <TouchableOpacity
+                    key={b.id}
+                    onPress={() => {
+                      onClose();
+                      onOpenBill(b.id);
+                    }}
+                    activeOpacity={0.7}
+                    style={[
+                      styles.histRow,
+                      idx < filteredClientBills.length - 1 && styles.rowBorder,
+                    ]}
+                    accessibilityLabel={`Open bill ${b.billNumber}`}
+                  >
+                    <View style={{ flex: 1, gap: 3 }}>
+                      <View style={styles.billRowTop}>
+                        <Text style={styles.histTitle}>
+                          {b.billingCycle || formatShortDate(b.issuedDate)}
+                        </Text>
+                        <Text style={[styles.billNumMini, typography.tabular]}>
+                          {b.billNumber}
+                        </Text>
+                        <View
+                          style={[
+                            styles.billMiniBadge,
+                            {
+                              backgroundColor: isVoid
+                                ? colors.unpaidBg
+                                : colors.paidBg,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.billMiniBadgeText,
+                              {
+                                color: isVoid
+                                  ? colors.unpaidText
+                                  : colors.paidText,
+                              },
+                            ]}
+                          >
+                            {isVoid ? 'Void' : 'Paid'}
+                          </Text>
+                        </View>
+                      </View>
+                      <Text style={styles.histDate} numberOfLines={1}>
+                        {formatTermLabel(b.termMonths, true)} ·{' '}
+                        {b.mode === 'online' ? 'Online' : 'Offline'} · Till{' '}
+                        {formatShortDate(b.validTill)}
+                        {b.whatsappSentAt ? ' · WA' : ''}
+                      </Text>
+                    </View>
+                    <View style={styles.billRowRight}>
+                      <Text
+                        style={[
+                          styles.histAmt,
+                          typography.tabular,
+                          isVoid && { color: colors.textMuted, textDecorationLine: 'line-through' },
+                        ]}
+                      >
+                        {formatCurrency(b.amount, settings.currencySymbol)}
+                      </Text>
+                      <View style={styles.billRowHint}>
+                        <Feather name="image" size={11} color={colors.textMuted} />
+                        <Feather
+                          name="chevron-right"
+                          size={13}
+                          color="rgba(235, 235, 245, 0.28)"
+                        />
+                      </View>
+                    </View>
+                  </TouchableOpacity>
+                );
+              })
+            )}
+          </HairlineCard>
+
+          {advancePayments.length > 0 ? (
+            <HairlineCard padded={false}>
+              <View style={styles.advSectionHeader}>
+                <Text style={styles.sectionMini}>Advance Payments</Text>
+              </View>
+              {advancePayments.map((p, idx) => (
+                <View
+                  key={p.id}
+                  style={[
+                    styles.histRow,
+                    idx < advancePayments.length - 1 && styles.rowBorder,
+                  ]}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.histTitle}>
+                      Advance · {p.mode === 'online' ? 'Online' : 'Offline'}
+                    </Text>
+                    <Text style={styles.histDate}>
+                      {formatShortDate(p.date)}
+                      {p.note ? ` · ${p.note}` : ''}
+                    </Text>
+                  </View>
+                  <Text
+                    style={[
+                      styles.histAmt,
+                      typography.tabular,
+                      { color: colors.advanceText },
+                    ]}
+                  >
+                    +{formatCurrency(p.amount, settings.currencySymbol)}
                   </Text>
                 </View>
-                <Text style={[styles.histAmt, typography.tabular]}>
-                  +{formatCurrency(p.amount, settings.currencySymbol)}
-                </Text>
-              </TouchableOpacity>
-            ))
-          )}
-        </HairlineCard>
+              ))}
+            </HairlineCard>
+          ) : null}
+        </View>
       ) : null}
     </SheetModal>
   );
@@ -1035,6 +1208,79 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: colors.textMuted,
     textAlign: 'center',
+  },
+  billsHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  billsTotalAmt: {
+    fontSize: 22,
+    fontWeight: '700',
+    color: colors.text,
+    letterSpacing: -0.4,
+  },
+  billsCountBadge: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radius.pill,
+    backgroundColor: colors.surfaceMuted,
+  },
+  billsCountText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.textSecondary,
+  },
+  billsFilterRow: {
+    flexDirection: 'row',
+    gap: 7,
+    marginTop: 12,
+    paddingTop: 11,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+  },
+  billsLoading: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 14,
+  },
+  billRowTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  billNumMini: {
+    fontSize: 11.5,
+    fontWeight: '500',
+    color: colors.textMuted,
+  },
+  billMiniBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: radius.xs,
+  },
+  billMiniBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.3,
+  },
+  billRowRight: {
+    alignItems: 'flex-end',
+    gap: 3,
+  },
+  billRowHint: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+  },
+  advSectionHeader: {
+    paddingHorizontal: spacing.lg,
+    paddingTop: 12,
+    paddingBottom: 4,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
   },
   deleteBtn: {
     flexDirection: 'row',

@@ -158,6 +158,14 @@ export const api = {
   deleteCustomer: (id: string) =>
     apiRequest(`/v1/customers/${id}`, { method: 'DELETE' }),
 
+  fetchCustomerBills: (customerId: string, months = 12) =>
+    apiRequest<{
+      ok: boolean;
+      customerId: string;
+      months: number;
+      bills: any[];
+    }>(`/v1/customers/${customerId}/bills?months=${months}`),
+
   payCustomer: (
     id: string,
     body: {
