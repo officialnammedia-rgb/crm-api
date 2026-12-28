@@ -22,8 +22,6 @@ interface CustomersScreenProps {
   onChangeFilter: (filter: CustomerFilter) => void;
   onOpenCustomer: (customerId: string) => void;
   onOpenAddCustomer: () => void;
-  onOpenBill: (billId: string) => void;
-  onOpenQr: (customerId: string) => void;
 }
 
 export const CustomersScreen: React.FC<CustomersScreenProps> = ({
@@ -31,8 +29,6 @@ export const CustomersScreen: React.FC<CustomersScreenProps> = ({
   onChangeFilter,
   onOpenCustomer,
   onOpenAddCustomer,
-  onOpenBill,
-  onOpenQr,
 }) => {
   const {
     settings,
@@ -44,10 +40,7 @@ export const CustomersScreen: React.FC<CustomersScreenProps> = ({
     getArea,
     getPlan,
     getCollector,
-    markCustomerPaid,
-    markCustomerUnpaid,
     toggleCustomerQuick,
-    sendFollowUpOnWhatsApp,
   } = useCRM();
 
   const [query, setQuery] = useState('');
@@ -527,14 +520,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
     color: colors.unpaidText,
-  },
-  hintRow: {
-    paddingHorizontal: spacing.lg,
-    paddingBottom: 6,
-  },
-  hintText: {
-    fontSize: 11.5,
-    color: colors.textMuted,
   },
   listCardWrap: {
     flex: 1,

@@ -230,8 +230,8 @@ export const CollectorDetailModal: React.FC<CollectorDetailModalProps> = ({
               </Text>
             </View>
             <Text style={styles.allSettledLine}>
-              Signs in passwordlessly via 6-digit SMS OTP sent to{' '}
-              {collector.phone || 'registered phone'}.
+              Signs in passwordlessly via 6-digit Email OTP sent to{' '}
+              {collector.email || collector.phone || 'registered email'}.
             </Text>
           </HairlineCard>
 

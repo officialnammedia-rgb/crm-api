@@ -36,7 +36,7 @@ export const BillReceiptModal: React.FC<{
   billId: string | null;
   onClose: () => void;
 }> = ({ billId, onClose }) => {
-  const { settings, getBill, sendBillOnWhatsApp } = useCRM();
+  const { settings, getBill } = useCRM();
   const invoiceRef = useRef<React.ComponentRef<typeof View>>(null);
   const [busy, setBusy] = useState<'share' | 'download' | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -94,32 +94,19 @@ export const BillReceiptModal: React.FC<{
             </Text>
           </TouchableOpacity>
 
-          <View style={styles.footerSplit}>
-            <TouchableOpacity
-              onPress={() => handleExport('download')}
-              disabled={busy !== null}
-              activeOpacity={0.78}
-              style={styles.splitOutlineBtn}
-            >
-              {busy === 'download' ? (
-                <ActivityIndicator size="small" color={colors.accent} />
-              ) : (
-                <Feather name="download" size={13.5} color={colors.accent} />
-              )}
-              <Text style={styles.splitOutlineText}>Save PNG</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              onPress={() => sendBillOnWhatsApp(bill.id)}
-              activeOpacity={0.78}
-              style={styles.splitOutlineBtn}
-            >
-              <Feather name="message-circle" size={13.5} color={colors.textSecondary} />
-              <Text style={[styles.splitOutlineText, { color: colors.textSecondary }]}>
-                Open WA chat
-              </Text>
-            </TouchableOpacity>
-          </View>
+          <TouchableOpacity
+            onPress={() => handleExport('download')}
+            disabled={busy !== null}
+            activeOpacity={0.78}
+            style={styles.splitOutlineBtn}
+          >
+            {busy === 'download' ? (
+              <ActivityIndicator size="small" color={colors.accent} />
+            ) : (
+              <Feather name="download" size={13.5} color={colors.accent} />
+            )}
+            <Text style={styles.splitOutlineText}>Save PNG</Text>
+          </TouchableOpacity>
         </View>
       }
     >
@@ -271,18 +258,16 @@ export const BillsListModal: React.FC<{
       ) : (
         <HairlineCard padded={false}>
           {filtered.map((b, idx) => (
-            <View
+            <TouchableOpacity
               key={b.id}
+              onPress={() => onOpenBill(b.id)}
+              activeOpacity={0.7}
               style={[
                 styles.billRow,
                 idx < filtered.length - 1 && styles.rowBorder,
               ]}
             >
-              <TouchableOpacity
-                onPress={() => onOpenBill(b.id)}
-                style={{ flex: 1, gap: 2 }}
-                activeOpacity={0.7}
-              >
+              <View style={{ flex: 1, gap: 2 }}>
                 <View style={styles.billTopLine}>
                   <Text style={[styles.billNo, typography.tabular]}>
                     {b.billNumber}
@@ -311,24 +296,18 @@ export const BillsListModal: React.FC<{
                   {formatShortDate(b.validTill)}
                   {b.whatsappSentAt ? ' · WA' : ''}
                 </Text>
-              </TouchableOpacity>
+              </View>
               <View style={styles.billRight}>
                 <Text style={[styles.billAmt, typography.tabular]}>
                   {formatCurrency(b.amount, settings.currencySymbol)}
                 </Text>
-                {b.status === 'paid' ? (
-                  <TouchableOpacity
-                    onPress={() => onOpenBill(b.id)}
-                    hitSlop={8}
-                    style={styles.miniWaBtn}
-                    activeOpacity={0.72}
-                  >
-                    <Feather name="image" size={11} color={colors.accent} />
-                    <Text style={styles.miniWaText}>Bill</Text>
-                  </TouchableOpacity>
-                ) : null}
+                <Feather
+                  name="chevron-right"
+                  size={15}
+                  color="rgba(235, 235, 245, 0.28)"
+                />
               </View>
-            </View>
+            </TouchableOpacity>
           ))}
         </HairlineCard>
       )}
@@ -375,7 +354,6 @@ export const UpiSettingsModal: React.FC<{
   const [userPrefix, setUserPrefix] = useState(settings.userPrefix);
   const [upiId, setUpiId] = useState(settings.upiId);
   const [payee, setPayee] = useState(settings.upiPayeeName);
-  const [countryCode, setCountryCode] = useState(settings.countryCode);
   const [invoiceTerms, setInvoiceTerms] = useState(settings.invoiceTerms);
 
   useEffect(() => {
@@ -405,7 +383,6 @@ export const UpiSettingsModal: React.FC<{
     setUserPrefix(settings.userPrefix);
     setUpiId(settings.upiId);
     setPayee(settings.upiPayeeName);
-    setCountryCode(settings.countryCode);
     setInvoiceTerms(settings.invoiceTerms);
   }, [visible, settings]);
 
@@ -441,7 +418,7 @@ export const UpiSettingsModal: React.FC<{
       userPrefix: userPrefix.trim().toUpperCase() || settings.userPrefix,
       upiId: upiId.trim(),
       upiPayeeName: payee.trim() || name,
-      countryCode: countryCode.replace(/[^\d]/g, '') || '91',
+      countryCode: settings.countryCode || '91',
       invoiceTerms: invoiceTerms.trim(),
     });
     onClose();
@@ -782,17 +759,6 @@ export const UpiSettingsModal: React.FC<{
                 placeholderTextColor={colors.textMuted}
               />
             </View>
-            <View style={[styles.field, { flex: 0.7 }]}>
-              <Text style={styles.label}>Code</Text>
-              <TextInput
-                value={countryCode}
-                onChangeText={setCountryCode}
-                keyboardType="number-pad"
-                style={[styles.input, typography.tabular]}
-                placeholder="91"
-                placeholderTextColor={colors.textMuted}
-              />
-            </View>
           </View>
 
           <View style={styles.field}>
@@ -930,12 +896,7 @@ const styles = StyleSheet.create({
     color: colors.paidText,
     textAlign: 'center',
   },
-  footerSplit: {
-    flexDirection: 'row',
-    gap: 8,
-  },
   splitOutlineBtn: {
-    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -950,103 +911,6 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: '600',
     color: colors.accent,
-  },
-  receipt: {
-    backgroundColor: colors.surface,
-    borderRadius: radius.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: spacing.xl,
-  },
-  receiptTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  receiptBrand: {
-    fontSize: 17,
-    fontWeight: '700',
-    color: colors.text,
-    letterSpacing: -0.3,
-  },
-  receiptSub: {
-    fontSize: 12,
-    color: colors.textMuted,
-    marginTop: 1,
-  },
-  receiptBadge: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: radius.pill,
-  },
-  receiptBadgeText: {
-    fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 0.6,
-  },
-  dashedLine: {
-    borderBottomWidth: 1,
-    borderStyle: 'dashed',
-    borderBottomColor: colors.borderStrong,
-    marginVertical: 16,
-  },
-  receiptAmountBlock: {
-    alignItems: 'center',
-    gap: 3,
-  },
-  receiptAmountLabel: {
-    fontSize: 11.5,
-    color: colors.textMuted,
-    textTransform: 'uppercase',
-    letterSpacing: 0.4,
-    fontWeight: '600',
-  },
-  receiptAmount: {
-    fontSize: 32,
-    fontWeight: '700',
-    color: colors.text,
-    letterSpacing: -0.8,
-  },
-  receiptCycle: {
-    fontSize: 12.5,
-    color: colors.textSecondary,
-  },
-  validBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginTop: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: radius.pill,
-    backgroundColor: colors.accentSoft,
-    borderWidth: 1,
-    borderColor: colors.accentBorder,
-  },
-  validBannerText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: colors.accent,
-  },
-  receiptRows: {
-    gap: 10,
-  },
-  rRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-  },
-  rLabel: {
-    fontSize: 12.5,
-    color: colors.textMuted,
-  },
-  rValue: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: colors.text,
-    flexShrink: 1,
-    textAlign: 'right',
   },
   qrCenter: {
     alignItems: 'center',
@@ -1145,27 +1009,14 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
   },
   billRight: {
-    alignItems: 'flex-end',
-    gap: 5,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   billAmt: {
     fontSize: 14,
     fontWeight: '600',
     color: colors.text,
-  },
-  miniWaBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: radius.sm,
-    backgroundColor: colors.accentSoft,
-  },
-  miniWaText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: colors.accent,
   },
   field: {
     gap: 6,

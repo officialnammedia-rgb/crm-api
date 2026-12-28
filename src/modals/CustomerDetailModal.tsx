@@ -15,13 +15,11 @@ import { useCRM } from '../store/CRMContext';
 import { colors, radius, spacing, typography } from '../theme/tokens';
 import { Bill, PaymentMode, PLAN_TERMS, PlanTermMonths } from '../types/crm';
 import {
-  addDaysISO,
   formatDueLabel,
   formatFullDate,
   formatShortDate,
   formatTermLabel,
   formatTimeAgo,
-  getTodayISO,
 } from '../utils/dates';
 import { formatCurrency } from '../utils/format';
 import {
@@ -62,9 +60,6 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
     fetchCustomerBills,
     markCustomerPaid,
     markCustomerUnpaid,
-    recordAdvance,
-    updateFollowUp,
-    sendBillOnWhatsApp,
     sendFollowUpOnWhatsApp,
     deleteCustomer,
   } = useCRM();
@@ -72,9 +67,6 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
   const [tab, setTab] = useState<DetailTab>('billing');
   const [billAmountDraft, setBillAmountDraft] = useState('');
   const [billTermDraft, setBillTermDraft] = useState<PlanTermMonths>(1);
-  const [advInput, setAdvInput] = useState('');
-  const [advMode, setAdvMode] = useState<PaymentMode>('offline');
-  const [advNote, setAdvNote] = useState('');
   const [clientBills, setClientBills] = useState<Bill[]>([]);
   const [billsLoading, setBillsLoading] = useState(false);
   const [billFilter, setBillFilter] = useState<BillFilter>('all');
@@ -168,15 +160,6 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
   const handleCall = () => {
     const clean = customer.phone.replace(/[^\d+]/g, '');
     if (clean) Linking.openURL(`tel:${clean}`).catch(() => {});
-  };
-
-  const handleRecordAdvance = () => {
-    const amt = Number(advInput);
-    if (!Number.isFinite(amt) || amt <= 0) return;
-    if (recordAdvance(customer.id, amt, advMode, advNote)) {
-      setAdvInput('');
-      setAdvNote('');
-    }
   };
 
   const handleDelete = () => {
@@ -452,27 +435,17 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                   {latestBill.billNumber}
                 </Text>
               </View>
-              <View style={styles.twoBtnRow}>
-                <TouchableOpacity
-                  onPress={() => {
-                    onClose();
-                    onOpenBill(latestBill.id);
-                  }}
-                  activeOpacity={0.8}
-                  style={styles.waPrimaryBtn}
-                >
-                  <Feather name="image" size={14} color={colors.textInverse} />
-                  <Text style={styles.waPrimaryText}>Bill Image · Share</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => sendBillOnWhatsApp(latestBill.id)}
-                  activeOpacity={0.75}
-                  style={styles.secondaryBtn}
-                >
-                  <Feather name="send" size={14} color={colors.text} />
-                  <Text style={styles.secondaryBtnText}>WA Text</Text>
-                </TouchableOpacity>
-              </View>
+              <TouchableOpacity
+                onPress={() => {
+                  onClose();
+                  onOpenBill(latestBill.id);
+                }}
+                activeOpacity={0.8}
+                style={styles.waPrimaryBtn}
+              >
+                <Feather name="image" size={14} color={colors.textInverse} />
+                <Text style={styles.waPrimaryText}>Bill Image · Share</Text>
+              </TouchableOpacity>
             </HairlineCard>
           ) : (
             <HairlineCard>
@@ -519,104 +492,6 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
               </View>
             </HairlineCard>
           )}
-
-          {/* Follow-up Scheduler */}
-          {can('manage_followups') ? (
-            <HairlineCard>
-              <View style={styles.actionHeader}>
-                <Text style={styles.sectionMini}>Schedule Follow-up</Text>
-                <Text style={styles.fuCurrent}>
-                  {customer.followUpDate
-                    ? formatShortDate(customer.followUpDate)
-                    : 'None'}
-                </Text>
-              </View>
-              <View style={styles.fuChips}>
-                <PillChip
-                  label="Today"
-                  compact
-                  active={customer.followUpDate === getTodayISO()}
-                  onPress={() =>
-                    updateFollowUp(customer.id, getTodayISO(), customer.followUpNote)
-                  }
-                />
-                <PillChip
-                  label="Tomorrow"
-                  compact
-                  active={customer.followUpDate === addDaysISO(1)}
-                  onPress={() =>
-                    updateFollowUp(customer.id, addDaysISO(1), customer.followUpNote)
-                  }
-                />
-                <PillChip
-                  label="+3 days"
-                  compact
-                  active={customer.followUpDate === addDaysISO(3)}
-                  onPress={() =>
-                    updateFollowUp(customer.id, addDaysISO(3), customer.followUpNote)
-                  }
-                />
-                {customer.followUpDate ? (
-                  <PillChip
-                    label="Clear"
-                    compact
-                    onPress={() => updateFollowUp(customer.id, undefined, undefined)}
-                  />
-                ) : null}
-              </View>
-            </HairlineCard>
-          ) : null}
-
-          {/* Advance Payment */}
-          {can('record_advance') ? (
-            <HairlineCard>
-              <View style={styles.actionHeader}>
-                <Text style={styles.sectionMini}>Record Advance</Text>
-                <Text style={[styles.advBal, typography.tabular]}>
-                  Bal {formatCurrency(customer.advanceBalance, settings.currencySymbol)}
-                </Text>
-              </View>
-              <View style={styles.advRow}>
-                <TextInput
-                  value={advInput}
-                  onChangeText={setAdvInput}
-                  keyboardType="numeric"
-                  placeholder={`Amount (${settings.currencySymbol})`}
-                  placeholderTextColor={colors.textMuted}
-                  style={[styles.advInput, typography.tabular]}
-                />
-                <PillChip
-                  label="Off"
-                  compact
-                  active={advMode === 'offline'}
-                  onPress={() => setAdvMode('offline')}
-                />
-                <PillChip
-                  label="On"
-                  compact
-                  active={advMode === 'online'}
-                  onPress={() => setAdvMode('online')}
-                />
-                <TouchableOpacity
-                  onPress={handleRecordAdvance}
-                  disabled={!Number(advInput)}
-                  style={[
-                    styles.advSaveBtn,
-                    !Number(advInput) && { opacity: 0.45 },
-                  ]}
-                >
-                  <Text style={styles.advSaveText}>Add</Text>
-                </TouchableOpacity>
-              </View>
-              <TextInput
-                value={advNote}
-                onChangeText={setAdvNote}
-                placeholder="Optional note"
-                placeholderTextColor={colors.textMuted}
-                style={[styles.advNoteInput, { marginTop: 8 }]}
-              />
-            </HairlineCard>
-          ) : null}
         </View>
       ) : null}
 
@@ -906,13 +781,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 6,
   },
-  billAmount: {
-    fontSize: 26,
-    fontWeight: '700',
-    color: colors.text,
-    letterSpacing: -0.6,
-    marginTop: 2,
-  },
   billEditRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1085,60 +953,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
     color: colors.text,
-  },
-  fuCurrent: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: colors.dueText,
-  },
-  fuChips: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 7,
-  },
-  advBal: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: colors.advanceText,
-  },
-  advRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  advInput: {
-    flex: 1,
-    height: 38,
-    backgroundColor: colors.surfaceSubtle,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radius.sm,
-    paddingHorizontal: 10,
-    fontSize: 13.5,
-    color: colors.text,
-  },
-  advNoteInput: {
-    height: 36,
-    backgroundColor: colors.surfaceSubtle,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radius.sm,
-    paddingHorizontal: 10,
-    fontSize: 13,
-    color: colors.text,
-  },
-  advSaveBtn: {
-    height: 38,
-    paddingHorizontal: 14,
-    borderRadius: radius.sm,
-    backgroundColor: colors.text,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  advSaveText: {
-    color: colors.textInverse,
-    fontSize: 12.5,
-    fontWeight: '600',
   },
   callBtn: {
     flexDirection: 'row',

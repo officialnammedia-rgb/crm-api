@@ -1,7 +1,5 @@
 import React from 'react';
 import {
-  Alert,
-  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -10,8 +8,7 @@ import {
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useCRM } from '../store/CRMContext';
-import { useTheme } from '../theme/ThemeContext';
-import { colors, radius, spacing, typography } from '../theme/tokens';
+import { colors, radius, spacing } from '../theme/tokens';
 import { formatCurrency } from '../utils/format';
 import { HairlineCard, SectionLabel } from '../components/MinimalPrimitives';
 import { BrandMark } from '../components/BrandMark';
@@ -27,8 +24,6 @@ interface MoreScreenProps {
   onOpenSecurity: () => void;
 }
 
-const CURRENCIES = ['₹', '$', '€', '£', 'AED'];
-
 export const MoreScreen: React.FC<MoreScreenProps> = ({
   onOpenBills,
   onOpenUpiSetup,
@@ -39,10 +34,8 @@ export const MoreScreen: React.FC<MoreScreenProps> = ({
   onOpenSubscription,
   onOpenSecurity,
 }) => {
-  const { mode, setMode, isDark } = useTheme();
   const {
     session,
-    activeTenant,
     settings,
     bills,
     plans,
@@ -51,28 +44,11 @@ export const MoreScreen: React.FC<MoreScreenProps> = ({
     settlements,
     activeCollector,
     isAdmin,
-    updateSettings,
-    resetDemoData,
     logout,
   } = useCRM();
 
   const paidBillCount = bills.filter((b) => b.status === 'paid').length;
   const totalSettled = settlements.reduce((s, r) => s + r.amount, 0);
-
-  const handleReset = () => {
-    if (Platform.OS === 'web') {
-      resetDemoData();
-      return;
-    }
-    Alert.alert(
-      'Reset demo data?',
-      'This restores the default sample ISP workspace data.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Reset', style: 'destructive', onPress: () => resetDemoData() },
-      ]
-    );
-  };
 
   return (
     <ScrollView
@@ -104,15 +80,6 @@ export const MoreScreen: React.FC<MoreScreenProps> = ({
             {settings.tagline || 'Broadband & Internet Services'}
           </Text>
         </View>
-        {isAdmin ? (
-          <TouchableOpacity
-            onPress={onOpenUpiSetup}
-            style={styles.brandEditBtn}
-            activeOpacity={0.72}
-          >
-            <Text style={styles.brandEditBtnText}>Edit Brand</Text>
-          </TouchableOpacity>
-        ) : null}
       </View>
 
       {/* CATEGORY 1: Billing & Payments */}
@@ -210,78 +177,10 @@ export const MoreScreen: React.FC<MoreScreenProps> = ({
             />
           )}
 
-          <View style={styles.currencyRow}>
-            <View style={styles.rowIcon}>
-              <Feather name={isDark ? 'moon' : 'sun'} size={15} color={colors.textSecondary} />
-            </View>
-            <Text style={[styles.rowTitle, { flex: 1 }]}>Appearance</Text>
-            <View style={styles.currencyPills}>
-              {(['dark', 'light'] as const).map((opt) => (
-                <TouchableOpacity
-                  key={opt}
-                  onPress={() => setMode(opt)}
-                  style={[
-                    styles.currBtn,
-                    mode === opt && styles.currBtnActive,
-                  ]}
-                  activeOpacity={0.72}
-                >
-                  <Text
-                    style={[
-                      styles.currText,
-                      mode === opt && styles.currTextActive,
-                    ]}
-                  >
-                    {opt === 'dark' ? 'Dark' : 'Light'}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-          </View>
-
-          <View style={styles.currencyRow}>
-            <View style={styles.rowIcon}>
-              <Feather name="globe" size={15} color={colors.textSecondary} />
-            </View>
-            <Text style={[styles.rowTitle, { flex: 1 }]}>Currency</Text>
-            <View style={styles.currencyPills}>
-              {CURRENCIES.map((sym) => (
-                <TouchableOpacity
-                  key={sym}
-                  onPress={() => updateSettings({ currencySymbol: sym })}
-                  style={[
-                    styles.currBtn,
-                    settings.currencySymbol === sym && styles.currBtnActive,
-                  ]}
-                  activeOpacity={0.72}
-                >
-                  <Text
-                    style={[
-                      styles.currText,
-                      settings.currencySymbol === sym && styles.currTextActive,
-                    ]}
-                  >
-                    {sym}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-          </View>
-
-          {isAdmin ? (
-            <MenuRow
-              icon="refresh-cw"
-              title="Restore sample data"
-              subtitle="Resets customers, bills & settings"
-              onPress={handleReset}
-              hideChevron
-            />
-          ) : null}
-
           <MenuRow
             icon="log-out"
             title="Sign out"
-            subtitle={`Signed in via OTP`}
+            subtitle="Signed in via OTP"
             onPress={logout}
             danger
             hideChevron
@@ -384,34 +283,12 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
     marginTop: 1,
   },
-  brandEditBtn: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: radius.sm,
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-    backgroundColor: colors.surfaceSubtle,
-  },
-  brandEditBtnText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: colors.text,
-  },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 14,
     paddingHorizontal: spacing.lg,
     paddingVertical: 15,
-  },
-  currencyRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 14,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: 13,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
   },
   rowDivider: {
     borderBottomWidth: StyleSheet.hairlineWidth,
@@ -435,36 +312,10 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
     marginTop: 1,
   },
-  metaRight: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: colors.textMuted,
-  },
   switchTxt: {
     fontSize: 12.5,
     fontWeight: '600',
     color: colors.accent,
-  },
-  currencyPills: {
-    flexDirection: 'row',
-    gap: 4,
-  },
-  currBtn: {
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: radius.sm,
-    backgroundColor: colors.surfaceMuted,
-  },
-  currBtnActive: {
-    backgroundColor: colors.text,
-  },
-  currText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: colors.textSecondary,
-  },
-  currTextActive: {
-    color: colors.textInverse,
   },
   version: {
     textAlign: 'center',

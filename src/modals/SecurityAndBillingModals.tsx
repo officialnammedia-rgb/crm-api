@@ -25,6 +25,7 @@ export const SubscriptionMandateModal: React.FC<{
   const mandate = activeTenant.mandate;
   const trialDaysLeft = Math.max(0, diffDaysFromToday(mandate.trialEndsAt));
   const isTrial = mandate.status === 'trial_active';
+  const paymentsActive = mandate.authAmount > 0;
 
   const statusColor =
     mandate.status === 'active'
@@ -43,7 +44,7 @@ export const SubscriptionMandateModal: React.FC<{
     <SheetModal
       visible={visible}
       onClose={onClose}
-      title="Subscription & Mandate"
+      title="Plan & Access"
       subtitle={`${PLATFORM_PRICING.planName} · ₹2,500 / month`}
     >
       <HairlineCard>
@@ -57,7 +58,9 @@ export const SubscriptionMandateModal: React.FC<{
           </View>
           <View style={[styles.badge, { backgroundColor: statusBg }]}>
             <Text style={[styles.badgeText, { color: statusColor }]}>
-              {isTrial
+              {!paymentsActive
+                ? 'FULL ACCESS'
+                : isTrial
                 ? `TRIAL · ${trialDaysLeft}d LEFT`
                 : mandate.status.replace('_', ' ').toUpperCase()}
             </Text>
@@ -65,8 +68,8 @@ export const SubscriptionMandateModal: React.FC<{
         </View>
 
         <Text style={styles.descText}>
-          {mandate.authAmount === 0
-            ? 'Full Standard Plan features are unlocked right now with no payment required. Autopay mandate billing can be enabled later.'
+          {!paymentsActive
+            ? 'All Standard Plan features are currently unlocked with billing paused. No payment or autopay mandate is active.'
             : isTrial
             ? `Your ₹1 mandate is verified. First automated ₹2,500 debit is scheduled on ${formatFullDate(
                 mandate.nextDebitDate
@@ -82,10 +85,12 @@ export const SubscriptionMandateModal: React.FC<{
       <HairlineCard padded={false}>
         <InfoRow label="Access ID" value={mandate.mandateId} mono />
         <InfoRow
-          label="Payment Status"
-          value={mandate.authAmount === 0 ? 'Complimentary full access' : '₹1 e-Mandate paid'}
+          label="Billing Status"
+          value={!paymentsActive ? 'Paused (Complimentary access)' : '₹1 e-Mandate paid'}
         />
-        <InfoRow label="UPI Handle" value={mandate.upiHandle || '—'} />
+        {paymentsActive && mandate.upiHandle ? (
+          <InfoRow label="UPI Handle" value={mandate.upiHandle} />
+        ) : null}
         <InfoRow
           label="Renewal Date"
           value={formatFullDate(mandate.nextDebitDate)}
@@ -102,7 +107,7 @@ export const SubscriptionMandateModal: React.FC<{
         ) : null}
       </HairlineCard>
 
-      {mandate.status !== 'cancelled' ? (
+      {paymentsActive && mandate.status !== 'cancelled' ? (
         <HairlineCard>
           <View style={styles.switchRow}>
             <View style={{ flex: 1, paddingRight: 12 }}>
@@ -119,7 +124,7 @@ export const SubscriptionMandateModal: React.FC<{
         </HairlineCard>
       ) : null}
 
-      {mandate.status !== 'cancelled' ? (
+      {paymentsActive && mandate.status !== 'cancelled' ? (
         <TouchableOpacity
           onPress={cancelOwnMandate}
           style={styles.cancelBtn}
@@ -172,10 +177,10 @@ export const SecurityCenterModal: React.FC<{
       subtitle="Session protection & tenant isolation"
     >
       <HairlineCard padded={false}>
-        <InfoRow label="Authentication" value="OTP-only (passwordless)" />
+        <InfoRow label="Authentication" value="Email OTP (passwordless)" />
         <InfoRow
-          label="Active Phone"
-          value={session ? maskPhone(session.phone) : '—'}
+          label="Active Account"
+          value={session?.email || (session ? maskPhone(session.phone) : '—')}
           mono
         />
         <InfoRow label="Token Storage" value="Keychain / Keystore" />

@@ -86,7 +86,7 @@ export function maskPhone(phone: string): string {
 
 /**
  * Defense-in-depth runtime tenant isolation assertion.
- * Real production security MUST also enforce PostgreSQL RLS on the server (see backend/supabase/schema.sql).
+ * Real production security MUST also enforce PostgreSQL RLS on the server (see backend/db/init.sql).
  */
 export function assertTenantScope(
   resourceTenantId: string | undefined,

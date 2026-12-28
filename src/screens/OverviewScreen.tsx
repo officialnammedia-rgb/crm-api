@@ -32,9 +32,7 @@ import {
 
 interface OverviewScreenProps {
   onJumpToCustomers: (filter: CustomerFilter) => void;
-  onOpenAddCustomer: () => void;
   onOpenCollector: (collectorId: string) => void;
-  onOpenRoleSwitcher: () => void;
   onJumpToCollectors: () => void;
   onOpenBill: (billId: string) => void;
   onOpenBillsList: () => void;
@@ -42,16 +40,13 @@ interface OverviewScreenProps {
 
 export const OverviewScreen: React.FC<OverviewScreenProps> = ({
   onJumpToCustomers,
-  onOpenAddCustomer,
   onOpenCollector,
-  onOpenRoleSwitcher,
   onJumpToCollectors,
   onOpenBill,
   onOpenBillsList,
 }) => {
   const { isDark, palette } = useTheme();
   const {
-    session,
     settings,
     customers,
     visibleCustomers,
@@ -271,7 +266,6 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
     { key: 'unpaid', label: 'Unpaid', count: stats.unpaidCount, dot: colors.unpaidDot },
     { key: 'followup', label: 'Follow-ups', count: stats.followupToday, dot: '#E07AB2' },
     { key: 'advance', label: 'Advance', count: stats.advanceCount, dot: colors.advanceDot },
-    { key: 'paid', label: 'Paid', count: stats.paidCount, dot: colors.paidDot },
   ];
 
   const todayLabel = new Date()
@@ -299,9 +293,7 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
             {settings.businessName}
           </Text>
         </View>
-        <TouchableOpacity
-          onPress={session?.role === 'admin' ? onOpenRoleSwitcher : onOpenBillsList}
-          activeOpacity={0.78}
+        <View
           style={[
             styles.avatarBtn,
             { borderColor: palette.borderStrong },
@@ -314,7 +306,7 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
             size={38}
             rounded={19}
           />
-        </TouchableOpacity>
+        </View>
       </View>
 
       {/* 1. Signature Hero Spline Card (scrubbable + tap to expand 7D/30D/3M/12M sheet) */}
@@ -368,64 +360,6 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
         currencySymbol={settings.currencySymbol}
         isDark={isDark}
       />
-
-      {/* 4. Signature Capsule Action Pill (mirrors reference "Start run" pill) */}
-      <TouchableOpacity
-        activeOpacity={0.82}
-        onPress={() =>
-          stats.unpaidCount > 0
-            ? onJumpToCustomers('unpaid')
-            : can('add_customer')
-            ? onOpenAddCustomer()
-            : onJumpToCustomers('all')
-        }
-        style={[
-          styles.primaryCapsule,
-          {
-            backgroundColor: isDark ? '#0E0F14' : '#FFFFFF',
-            borderColor: palette.borderStrong,
-          },
-        ]}
-      >
-        <View
-          style={[
-            styles.capsuleOrb,
-            { backgroundColor: isDark ? '#F5F5F7' : '#111315' },
-          ]}
-        >
-          <View
-            style={[
-              styles.capsuleOrbInner,
-              { backgroundColor: isDark ? '#0D0E12' : '#FFFFFF' },
-            ]}
-          />
-        </View>
-        <Text style={[styles.capsuleTitle, { color: palette.text }]}>
-          {stats.unpaidCount > 0 ? 'Collect pending bills' : 'Add new customer'}
-        </Text>
-        <View style={styles.capsuleRight}>
-          <View
-            style={[
-              styles.liveDot,
-              {
-                backgroundColor:
-                  stats.unpaidCount > 0 ? colors.dueDot : colors.paidDot,
-              },
-            ]}
-          />
-          <Text
-            style={[
-              styles.capsuleMeta,
-              typography.tabular,
-              { color: palette.textMuted },
-            ]}
-          >
-            {stats.unpaidCount > 0
-              ? `${stats.unpaidCount} DUE`
-              : `${stats.totalCount} USERS`}
-          </Text>
-        </View>
-      </TouchableOpacity>
 
       {/* Compact Collection Queue */}
       <View>
@@ -570,8 +504,10 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
             </Text>
           ) : (
             recentBills.map((bill, idx) => (
-              <View
+              <TouchableOpacity
                 key={bill.id}
+                onPress={() => onOpenBill(bill.id)}
+                activeOpacity={0.72}
                 style={[
                   styles.payRow,
                   idx < recentBills.length - 1 && {
@@ -580,11 +516,7 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
                   },
                 ]}
               >
-                <TouchableOpacity
-                  onPress={() => onOpenBill(bill.id)}
-                  style={{ flex: 1 }}
-                  activeOpacity={0.72}
-                >
+                <View style={{ flex: 1 }}>
                   <Text style={[styles.payName, { color: palette.text }]} numberOfLines={1}>
                     {bill.customerName}{' '}
                     <Text style={[styles.payId, typography.tabular]}>
@@ -596,16 +528,13 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
                     {formatCurrency(bill.amount, settings.currencySymbol)} ·{' '}
                     {formatTimeAgo(bill.issuedAt)}
                   </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => onOpenBill(bill.id)}
-                  style={styles.waMiniBtn}
-                  activeOpacity={0.75}
-                >
-                  <Feather name="image" size={12} color={colors.accent} />
-                  <Text style={styles.waMiniText}>Bill</Text>
-                </TouchableOpacity>
-              </View>
+                </View>
+                <Feather
+                  name="chevron-right"
+                  size={15}
+                  color={palette.textMuted}
+                />
+              </TouchableOpacity>
             ))
           )}
         </HairlineCard>
@@ -650,49 +579,6 @@ const styles = StyleSheet.create({
   bentoRow: {
     flexDirection: 'row',
     gap: 12,
-  },
-  primaryCapsule: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderRadius: radius.pill,
-    borderWidth: 1,
-    paddingVertical: 10,
-    paddingLeft: 10,
-    paddingRight: 18,
-    gap: 12,
-  },
-  capsuleOrb: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  capsuleOrbInner: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
-  capsuleTitle: {
-    flex: 1,
-    fontSize: 14.5,
-    fontWeight: '600',
-    letterSpacing: -0.2,
-  },
-  capsuleRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  liveDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  capsuleMeta: {
-    fontSize: 10.5,
-    fontWeight: '700',
-    letterSpacing: 0.6,
   },
   queueGrid: {
     flexDirection: 'row',
@@ -813,22 +699,6 @@ const styles = StyleSheet.create({
   payMeta: {
     fontSize: 11.5,
     marginTop: 1,
-  },
-  waMiniBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: radius.pill,
-    backgroundColor: colors.accentSoft,
-    borderWidth: 1,
-    borderColor: colors.accentBorder,
-  },
-  waMiniText: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: colors.accent,
   },
   emptyLine: {
     padding: spacing.lg,

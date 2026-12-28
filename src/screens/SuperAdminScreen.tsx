@@ -299,8 +299,9 @@ export const SuperAdminScreen: React.FC = () => {
                           {t.settings.city ? ` · ${t.settings.city}` : ''}
                         </Text>
                         <Text style={[styles.tenantMeta, typography.tabular]}>
-                          ₹2,500/mo · Mandate: {t.mandate.status.replace('_', ' ')} · Next{' '}
-                          {formatFullDate(t.mandate.nextDebitDate)}
+                          {t.mandate.authAmount === 0
+                            ? `Full access · Renews ${formatFullDate(t.mandate.nextDebitDate)}`
+                            : `₹2,500/mo · Mandate: ${t.mandate.status.replace('_', ' ')} · Next ${formatFullDate(t.mandate.nextDebitDate)}`}
                         </Text>
                       </View>
                       <Feather name="chevron-right" size={16} color={colors.textMuted} />
@@ -379,20 +380,28 @@ export const SuperAdminScreen: React.FC = () => {
             <HairlineCard padded={false}>
               <DetailRow label="Plan" value="Standard (₹2,500 / mo)" />
               <DetailRow
-                label="Mandate"
-                value={`${selectedTenant.mandate.status.replace('_', ' ').toUpperCase()} (${selectedTenant.mandate.mandateId})`}
+                label="Billing"
+                value={
+                  selectedTenant.mandate.authAmount === 0
+                    ? 'Paused · Complimentary full access'
+                    : `${selectedTenant.mandate.status.replace('_', ' ').toUpperCase()} (${selectedTenant.mandate.mandateId})`
+                }
               />
-              <DetailRow label="₹1 Auth" value="Verified" />
+              {selectedTenant.mandate.authAmount > 0 ? (
+                <>
+                  <DetailRow label="₹1 Auth" value="Verified" />
+                  <DetailRow
+                    label="UPI Handle"
+                    value={selectedTenant.mandate.upiHandle || '—'}
+                  />
+                  <DetailRow
+                    label="Trial Ends"
+                    value={formatFullDate(selectedTenant.mandate.trialEndsAt)}
+                  />
+                </>
+              ) : null}
               <DetailRow
-                label="UPI Handle"
-                value={selectedTenant.mandate.upiHandle || '—'}
-              />
-              <DetailRow
-                label="Trial Ends"
-                value={formatFullDate(selectedTenant.mandate.trialEndsAt)}
-              />
-              <DetailRow
-                label="Next Auto-Debit"
+                label="Renewal Date"
                 value={formatFullDate(selectedTenant.mandate.nextDebitDate)}
               />
               <DetailRow
@@ -471,7 +480,7 @@ export const SuperAdminScreen: React.FC = () => {
           visible={settingsOpen}
           onClose={() => setSettingsOpen(false)}
           title="Platform Settings"
-          subtitle="Super Admin OTP phone & platform name"
+          subtitle="Super Admin contact & platform name"
           maxHeightPct="60%"
           footer={
             <TouchableOpacity
@@ -498,7 +507,7 @@ export const SuperAdminScreen: React.FC = () => {
             />
           </View>
           <View style={styles.field}>
-            <Text style={styles.miniLbl}>Super Admin Mobile (OTP Login)</Text>
+            <Text style={styles.miniLbl}>Super Admin Phone (Fallback)</Text>
             <TextInput
               value={adminPhoneDraft}
               onChangeText={setAdminPhoneDraft}

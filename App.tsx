@@ -338,12 +338,7 @@ function AppShell() {
           {tab === 'overview' ? (
             <OverviewScreen
               onJumpToCustomers={jumpToCustomers}
-              onOpenAddCustomer={() => {
-                setEditingCustomerId(null);
-                setAddCustomerOpen(true);
-              }}
               onOpenCollector={(id) => setSelectedCollectorId(id)}
-              onOpenRoleSwitcher={() => setRoleSwitcherOpen(true)}
               onJumpToCollectors={() => setTab('team')}
               onOpenBill={(id) => setSelectedBillId(id)}
               onOpenBillsList={() => setBillsListOpen(true)}
@@ -359,8 +354,6 @@ function AppShell() {
                 setEditingCustomerId(null);
                 setAddCustomerOpen(true);
               }}
-              onOpenBill={(id) => setSelectedBillId(id)}
-              onOpenQr={(id) => setQrCustomerId(id)}
             />
           ) : null}
 
