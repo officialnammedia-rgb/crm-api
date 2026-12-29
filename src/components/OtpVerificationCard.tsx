@@ -2,6 +2,8 @@ import React, { useEffect, useRef } from 'react';
 import {
   Animated,
   Easing,
+  Linking,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -44,6 +46,24 @@ export function extractOtpDigits(raw: string, length = 6): string {
   const match = raw.match(regex);
   if (match) return match[1];
   return raw.replace(/[^\d]/g, '').slice(0, length);
+}
+
+async function openMailApp() {
+  const candidates =
+    Platform.OS === 'ios'
+      ? ['message://', 'googlegmail://', 'https://mail.google.com/mail/']
+      : Platform.OS === 'android'
+      ? ['googlegmail://', 'https://mail.google.com/mail/']
+      : ['https://mail.google.com/mail/'];
+
+  for (const url of candidates) {
+    try {
+      await Linking.openURL(url);
+      return;
+    } catch {
+      // Try next fallback
+    }
+  }
 }
 
 const DigitSlot: React.FC<{
@@ -465,6 +485,23 @@ export const OtpVerificationCard: React.FC<OtpVerificationCardProps> = ({
           <Text style={styles.verifyingText}>Verifying…</Text>
         ) : null}
 
+        {!isVerifying && !isSuccess ? (
+          <TouchableOpacity
+            onPress={openMailApp}
+            activeOpacity={0.76}
+            style={styles.openMailBtn}
+            accessibilityLabel="Open email app"
+          >
+            <Feather name="mail" size={14} color="#7DD3FC" />
+            <Text style={styles.openMailText}>Open Mail</Text>
+            <Feather
+              name="arrow-up-right"
+              size={13}
+              color="rgba(235, 235, 245, 0.45)"
+            />
+          </TouchableOpacity>
+        ) : null}
+
         {onResend ? (
           <View style={styles.resendRow}>
             <Text style={styles.resendPrompt}>Didn’t receive it?</Text>
@@ -674,6 +711,24 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: '500',
     color: '#FCA5A5',
+  },
+  openMailBtn: {
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 18,
+    height: 42,
+    borderRadius: 999,
+    backgroundColor: 'rgba(59, 130, 246, 0.12)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(56, 189, 248, 0.34)',
+  },
+  openMailText: {
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: '#E0F2FE',
+    letterSpacing: -0.1,
   },
   resendRow: {
     flexDirection: 'row',
