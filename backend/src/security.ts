@@ -108,36 +108,34 @@ export async function dispatchEmailOtp(
     return { delivered: false, provider: 'resend', error: 'RESEND_API_KEY not set' };
   }
 
-  const subject =
-    purpose === 'register'
-      ? `${code} is your ${config.platformName} verification code`
-      : `${code} is your ${config.platformName} sign-in code`;
+  const subject = `${code} is your ${config.platformName} verification code`;
 
   const actionText =
     purpose === 'register'
-      ? 'Use this verification code to finish setting up your ISP billing workspace.'
-      : 'Use this one-time code to sign in to your workspace.';
+      ? 'Enter this code to finish setting up your ISP billing workspace.'
+      : 'Enter this code to sign in to your account.';
 
   const plainText = [
-    `${code} is your ${config.platformName} verification code.`,
+    `Your ${config.platformName} verification code is: ${code}`,
     '',
     actionText,
-    'Expires in 5 minutes. Never share this code with anyone.',
+    'This code expires in 5 minutes. Never share it with anyone.',
   ].join('\n');
 
   const html = `<!doctype html>
 <html>
   <body style="margin:0;padding:32px 16px;background:#09090b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#f4f4f5;">
+    <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">Your ${config.platformName} verification code is ${code}. Expires in 5 minutes.</div>
     <div style="max-width:440px;margin:0 auto;background:#121215;border:1px solid #27272a;border-radius:16px;padding:28px;">
-      <p style="margin:0 0 6px;font-size:11px;letter-spacing:1.2px;text-transform:uppercase;color:#a1a1aa;font-weight:600;">${config.platformName} Security</p>
-      <h1 style="margin:0 0 12px;font-size:20px;font-weight:700;color:#ffffff;">Verification Code</h1>
-      <p style="margin:0 0 22px;font-size:14px;line-height:1.5;color:#a1a1aa;">${actionText}</p>
-      <div style="background:#09090b;border:1px solid #3f3f46;border-radius:12px;padding:18px;text-align:center;margin-bottom:14px;">
-        <span style="font-size:34px;font-weight:700;letter-spacing:8px;color:#ffffff;font-variant-numeric:tabular-nums;user-select:all;-webkit-user-select:all;">${code}</span>
+      <p style="margin:0 0 6px;font-size:11px;letter-spacing:1.2px;text-transform:uppercase;color:#a1a1aa;font-weight:600;">${config.platformName}</p>
+      <h1 style="margin:0 0 10px;font-size:20px;font-weight:700;color:#ffffff;">Verification code</h1>
+      <p style="margin:0 0 18px;font-size:14px;line-height:1.5;color:#a1a1aa;">Your verification code is:</p>
+      <div style="background:#09090b;border:1px solid #3f3f46;border-radius:12px;padding:18px;text-align:center;margin-bottom:16px;">
+        <span style="font-size:34px;font-weight:700;letter-spacing:6px;color:#ffffff;font-variant-numeric:tabular-nums;user-select:all;-webkit-user-select:all;">${code}</span>
       </div>
-      <p style="margin:0 0 18px;font-size:11.5px;text-align:center;color:#71717a;">Tap the code to select &amp; copy it in one tap.</p>
+      <p style="margin:0 0 12px;font-size:13px;line-height:1.5;color:#a1a1aa;">${actionText}</p>
       <p style="margin:0;font-size:12px;line-height:1.5;color:#71717a;">
-        Your code is <strong>${code}</strong>. It expires in <strong>5 minutes</strong>. If you did not request it, you can safely ignore this email — never share this code with anyone.
+        Expires in <strong>5 minutes</strong>. If you didn’t request this, you can safely ignore this email.
       </p>
     </div>
   </body>
@@ -156,6 +154,10 @@ export async function dispatchEmailOtp(
         subject,
         html,
         text: plainText,
+        headers: {
+          'Auto-Submitted': 'auto-generated',
+          'X-Entity-Ref-ID': crypto.randomUUID(),
+        },
       }),
     });
     if (res.ok) {
