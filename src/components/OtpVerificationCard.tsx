@@ -2,7 +2,6 @@ import React, { useEffect, useRef } from 'react';
 import {
   Animated,
   Easing,
-  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -51,11 +50,9 @@ const DigitSlot: React.FC<{
   digit: string;
   active: boolean;
   filled: boolean;
-  nearActive: boolean;
   verifying: boolean;
   isError: boolean;
-  index: number;
-}> = ({ digit, active, filled, nearActive, verifying, isError, index }) => {
+}> = ({ digit, active, filled, verifying, isError }) => {
   const popAnim = useRef(new Animated.Value(filled ? 1 : 0)).current;
   const focusAnim = useRef(new Animated.Value(active ? 1 : 0)).current;
   const caretAnim = useRef(new Animated.Value(1)).current;
@@ -79,12 +76,12 @@ const DigitSlot: React.FC<{
 
   useEffect(() => {
     Animated.spring(focusAnim, {
-      toValue: active || verifying ? 1 : nearActive ? 0.45 : 0,
+      toValue: active || verifying ? 1 : 0,
       stiffness: 320,
       damping: 24,
       useNativeDriver: true,
     }).start();
-  }, [active, nearActive, verifying, focusAnim]);
+  }, [active, verifying, focusAnim]);
 
   useEffect(() => {
     if (!active || filled || verifying) {
@@ -113,101 +110,61 @@ const DigitSlot: React.FC<{
 
   const slotScale = focusAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [1, verifying ? 1.04 : 1.03],
+    outputRange: [1, verifying ? 1.035 : 1.025],
   });
 
   const digitScale = popAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [0.65, 1],
+    outputRange: [0.68, 1],
   });
 
-  const glowColor = isError
-    ? '#EF4444'
-    : verifying
-    ? '#F97316'
-    : active
-    ? '#FB923C'
-    : '#EA580C';
-
   const borderColor = isError
-    ? 'rgba(239, 68, 68, 0.85)'
+    ? 'rgba(255, 69, 58, 0.85)'
     : verifying
-    ? 'rgba(249, 115, 22, 0.90)'
+    ? 'rgba(56, 189, 248, 0.92)'
     : active
-    ? 'rgba(251, 146, 60, 0.88)'
-    : nearActive
-    ? 'rgba(234, 88, 12, 0.38)'
+    ? 'rgba(59, 130, 246, 0.90)'
     : filled
-    ? 'rgba(255, 255, 255, 0.16)'
-    : 'rgba(255, 255, 255, 0.09)';
+    ? 'rgba(255, 255, 255, 0.18)'
+    : 'rgba(255, 255, 255, 0.10)';
+
+  const bgColor = isError
+    ? 'rgba(255, 69, 58, 0.08)'
+    : verifying
+    ? 'rgba(56, 189, 248, 0.11)'
+    : active
+    ? 'rgba(59, 130, 246, 0.09)'
+    : filled
+    ? 'rgba(255, 255, 255, 0.05)'
+    : 'rgba(255, 255, 255, 0.025)';
 
   return (
     <Animated.View
       style={[
-        styles.slotWrap,
+        styles.slotBox,
         {
+          borderColor,
+          backgroundColor: bgColor,
           transform: [{ scale: slotScale }],
         },
       ]}
     >
-      {/* Feathered warm ember glow halo behind active / verifying slot */}
-      <Animated.View
-        pointerEvents="none"
-        style={[
-          styles.slotGlowHalo,
-          {
-            opacity: focusAnim.interpolate({
-              inputRange: [0, 1],
-              outputRange: [0, verifying ? 0.95 : 0.72],
-            }),
-          },
-        ]}
-      >
-        <Svg width="100%" height="100%" viewBox="0 0 80 96" preserveAspectRatio="none">
-          <Defs>
-            <RadialGradient id={`slotGlow_${index}`} cx="50%" cy="68%" rx="50%" ry="50%">
-              <Stop offset="0%" stopColor={glowColor} stopOpacity="0.65" />
-              <Stop offset="55%" stopColor={glowColor} stopOpacity="0.22" />
-              <Stop offset="100%" stopColor="#000000" stopOpacity="0" />
-            </RadialGradient>
-          </Defs>
-          <Rect x={0} y={0} width={80} height={96} fill={`url(#slotGlow_${index})`} />
-        </Svg>
-      </Animated.View>
-
-      {/* Rounded glass slot */}
-      <View
-        style={[
-          styles.slotBox,
-          {
-            borderColor,
-            backgroundColor: verifying
-              ? 'rgba(249, 115, 22, 0.09)'
-              : active
-              ? 'rgba(249, 115, 22, 0.06)'
-              : filled
-              ? 'rgba(255, 255, 255, 0.045)'
-              : 'rgba(255, 255, 255, 0.025)',
-          },
-        ]}
-      >
-        {filled ? (
-          <Animated.Text
-            style={[
-              styles.slotDigit,
-              typography.tabular,
-              {
-                opacity: popAnim,
-                transform: [{ scale: digitScale }],
-              },
-            ]}
-          >
-            {digit}
-          </Animated.Text>
-        ) : active && !verifying ? (
-          <Animated.View style={[styles.caret, { opacity: caretAnim }]} />
-        ) : null}
-      </View>
+      {filled ? (
+        <Animated.Text
+          style={[
+            styles.slotDigit,
+            typography.tabular,
+            {
+              opacity: popAnim,
+              transform: [{ scale: digitScale }],
+            },
+          ]}
+        >
+          {digit}
+        </Animated.Text>
+      ) : active && !verifying ? (
+        <Animated.View style={[styles.caret, { opacity: caretAnim }]} />
+      ) : null}
     </Animated.View>
   );
 };
@@ -217,7 +174,7 @@ export const OtpVerificationCard: React.FC<OtpVerificationCardProps> = ({
   onChange,
   onComplete,
   status,
-  title = "Let's verify your email",
+  title = 'Verify your email',
   subtitle,
   error,
   cooldown = 0,
@@ -228,13 +185,13 @@ export const OtpVerificationCard: React.FC<OtpVerificationCardProps> = ({
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const autoSubmittedRef = useRef<string | null>(null);
 
-  // Presence & spring transitions between OTP card <-> Verified card
+  // Seamless presence & spring transitions: active slots <-> Verified green check
   const entryOpacity = useRef(new Animated.Value(1)).current;
   const entryScale = useRef(new Animated.Value(1)).current;
   const entryY = useRef(new Animated.Value(0)).current;
 
   const successOpacity = useRef(new Animated.Value(0)).current;
-  const successScale = useRef(new Animated.Value(0.78)).current;
+  const successScale = useRef(new Animated.Value(0.8)).current;
   const badgeScale = useRef(new Animated.Value(0.45)).current;
   const checkProgress = useRef(new Animated.Value(0)).current;
   const glowPulse = useRef(new Animated.Value(0.55)).current;
@@ -244,19 +201,19 @@ export const OtpVerificationCard: React.FC<OtpVerificationCardProps> = ({
   const isVerifying = status === 'verifying';
   const isError = status === 'error' || Boolean(error);
 
-  // Ambient warm glow breathing when verifying or idle
+  // Smooth breathing ambient bloom (never clipped to a box)
   useEffect(() => {
     const loop = Animated.loop(
       Animated.sequence([
         Animated.timing(glowPulse, {
-          toValue: isSuccess ? 1 : isVerifying ? 0.96 : 0.7,
-          duration: isVerifying ? 650 : 1800,
+          toValue: isSuccess ? 0.95 : isVerifying ? 0.92 : 0.62,
+          duration: isVerifying ? 680 : 2100,
           easing: Easing.inOut(Easing.ease),
           useNativeDriver: true,
         }),
         Animated.timing(glowPulse, {
-          toValue: isSuccess ? 0.8 : isVerifying ? 0.55 : 0.38,
-          duration: isVerifying ? 650 : 1800,
+          toValue: isSuccess ? 0.68 : isVerifying ? 0.48 : 0.34,
+          duration: isVerifying ? 680 : 2100,
           easing: Easing.inOut(Easing.ease),
           useNativeDriver: true,
         }),
@@ -266,7 +223,7 @@ export const OtpVerificationCard: React.FC<OtpVerificationCardProps> = ({
     return () => loop.stop();
   }, [isSuccess, isVerifying, glowPulse]);
 
-  // Error spring shake
+  // Crisp spring shake on invalid OTP
   useEffect(() => {
     if (status !== 'error') return;
     autoSubmittedRef.current = null;
@@ -286,7 +243,7 @@ export const OtpVerificationCard: React.FC<OtpVerificationCardProps> = ({
     ]).start();
   }, [status, error, shakeX]);
 
-  // Smooth spring morph into "Verified successfully" card
+  // Spring morph into Apple-green "Verified successfully" state
   useEffect(() => {
     if (isSuccess) {
       checkProgress.setValue(0);
@@ -299,20 +256,20 @@ export const OtpVerificationCard: React.FC<OtpVerificationCardProps> = ({
           useNativeDriver: true,
         }),
         Animated.spring(entryScale, {
-          toValue: 0.9,
+          toValue: 0.92,
           stiffness: 280,
           damping: 26,
           useNativeDriver: true,
         }),
         Animated.timing(entryY, {
-          toValue: -12,
+          toValue: -10,
           duration: 220,
           useNativeDriver: true,
         }),
         Animated.timing(successOpacity, {
           toValue: 1,
-          duration: 280,
-          delay: 110,
+          duration: 260,
+          delay: 100,
           easing: Easing.out(Easing.cubic),
           useNativeDriver: true,
         }),
@@ -320,22 +277,22 @@ export const OtpVerificationCard: React.FC<OtpVerificationCardProps> = ({
           toValue: 1,
           stiffness: 250,
           damping: 20,
-          delay: 100,
+          delay: 90,
           useNativeDriver: true,
         }),
         Animated.spring(badgeScale, {
           toValue: 1,
           stiffness: 260,
           damping: 16,
-          delay: 140,
+          delay: 130,
           useNativeDriver: true,
         }),
         Animated.timing(checkProgress, {
           toValue: 1,
           duration: 420,
-          delay: 280,
+          delay: 260,
           easing: Easing.out(Easing.cubic),
-          useNativeDriver: false, // strokeDashoffset requires JS driver
+          useNativeDriver: false,
         }),
       ]).start();
     } else {
@@ -343,7 +300,7 @@ export const OtpVerificationCard: React.FC<OtpVerificationCardProps> = ({
       entryScale.setValue(1);
       entryY.setValue(0);
       successOpacity.setValue(0);
-      successScale.setValue(0.78);
+      successScale.setValue(0.8);
       badgeScale.setValue(0.45);
       checkProgress.setValue(0);
     }
@@ -376,69 +333,47 @@ export const OtpVerificationCard: React.FC<OtpVerificationCardProps> = ({
     outputRange: [44, 0],
   });
 
-  const ambientColor = isError && !isSuccess ? '#EF4444' : '#EA580C';
+  // Color progression: Blue (entry/verifying) -> Green (verified), Red on error
+  const ambientCore = isSuccess
+    ? '#30D158'
+    : isError
+    ? '#FF453A'
+    : '#3B82F6';
+  const ambientOuter = isSuccess
+    ? '#166534'
+    : isError
+    ? '#7F1D1D'
+    : '#1D4ED8';
+  const highlightBar = isSuccess
+    ? '#4ADE80'
+    : isError
+    ? '#F87171'
+    : '#38BDF8';
 
   return (
-    <View
-      style={[
-        styles.card,
-        Platform.OS === 'web'
-          ? ({ backdropFilter: 'blur(24px)', WebkitBackdropFilter: 'blur(24px)' } as any)
-          : null,
-      ]}
-    >
-      {/* Warm ambient radial glow inside dark glass card */}
+    <View style={styles.root}>
+      {/* Wide, completely feathered radial bloom (zero boxy clipping!) */}
       <Animated.View
         pointerEvents="none"
         style={[
-          styles.ambientGlow,
-          {
-            opacity: isSuccess
-              ? 1
-              : isVerifying
-              ? glowPulse
-              : glowPulse.interpolate({
-                  inputRange: [0.38, 0.7],
-                  outputRange: [0.28, 0.52],
-                }),
-          },
+          styles.ambientBloom,
+          { opacity: glowPulse },
         ]}
       >
-        <Svg width="100%" height="100%" viewBox="0 0 360 280" preserveAspectRatio="none">
+        <Svg width="100%" height="100%" viewBox="0 0 400 280" preserveAspectRatio="xMidYMid meet">
           <Defs>
-            <RadialGradient id="cardWarmGlow" cx="50%" cy="78%" rx="58%" ry="60%">
-              <Stop offset="0%" stopColor={ambientColor} stopOpacity="0.46" />
-              <Stop offset="48%" stopColor="#9A3412" stopOpacity="0.20" />
-              <Stop offset="100%" stopColor="#0D0D11" stopOpacity="0" />
+            <RadialGradient id="otpAmbientBloom" cx="50%" cy="54%" rx="44%" ry="42%">
+              <Stop offset="0%" stopColor={ambientCore} stopOpacity="0.30" />
+              <Stop offset="48%" stopColor={ambientOuter} stopOpacity="0.12" />
+              <Stop offset="82%" stopColor="#000000" stopOpacity="0" />
+              <Stop offset="100%" stopColor="#000000" stopOpacity="0" />
             </RadialGradient>
           </Defs>
-          <Rect x={0} y={0} width={360} height={280} fill="url(#cardWarmGlow)" />
+          <Rect x={0} y={0} width={400} height={280} fill="url(#otpAmbientBloom)" />
         </Svg>
       </Animated.View>
 
-      {/* Warm bottom highlight rim line */}
-      <Animated.View
-        pointerEvents="none"
-        style={[
-          styles.bottomGlowBar,
-          {
-            opacity: isSuccess ? 0.95 : isVerifying ? 0.85 : 0.4,
-          },
-        ]}
-      >
-        <Svg width="100%" height="100%" viewBox="0 0 300 4" preserveAspectRatio="none">
-          <Defs>
-            <LinearGradient id="bottomBarGrad" x1="0" y1="0" x2="1" y2="0">
-              <Stop offset="0%" stopColor={ambientColor} stopOpacity="0" />
-              <Stop offset="50%" stopColor="#FB923C" stopOpacity="1" />
-              <Stop offset="100%" stopColor={ambientColor} stopOpacity="0" />
-            </LinearGradient>
-          </Defs>
-          <Rect x={0} y={0} width={300} height={4} fill="url(#bottomBarGrad)" />
-        </Svg>
-      </Animated.View>
-
-      {/* STATE 1: Active OTP Input Card */}
+      {/* STATE 1: Borderless minimalist 6-slot OTP entry (sits natively in the screen UI) */}
       <Animated.View
         pointerEvents={isSuccess ? 'none' : 'auto'}
         style={[
@@ -463,7 +398,7 @@ export const OtpVerificationCard: React.FC<OtpVerificationCardProps> = ({
           </View>
         ) : null}
 
-        {/* 6 Individual Glowing Digit Slots + Single Hidden Autofill Input */}
+        {/* Spacious 6 individual rounded digit slots + single hidden autofill input */}
         <Animated.View
           style={[
             styles.slotsOuter,
@@ -478,19 +413,12 @@ export const OtpVerificationCard: React.FC<OtpVerificationCardProps> = ({
             {Array.from({ length }).map((_, idx) => {
               const digit = value[idx] || '';
               const active = !isSuccess && idx === focusIndex && !isVerifying;
-              const nearActive =
-                !isSuccess &&
-                !isVerifying &&
-                idx === focusIndex + 1 &&
-                value.length > 0;
               return (
                 <DigitSlot
                   key={idx}
-                  index={idx}
                   digit={digit}
                   filled={digit.length > 0}
                   active={active}
-                  nearActive={nearActive}
                   verifying={isVerifying}
                   isError={isError}
                 />
@@ -514,18 +442,28 @@ export const OtpVerificationCard: React.FC<OtpVerificationCardProps> = ({
           />
         </Animated.View>
 
+        {/* Subtle glowing accent hairline beneath slots */}
+        <View pointerEvents="none" style={styles.underlineWrap}>
+          <Svg width="100%" height="100%" viewBox="0 0 280 2" preserveAspectRatio="none">
+            <Defs>
+              <LinearGradient id="otpUnderlineGrad" x1="0" y1="0" x2="1" y2="0">
+                <Stop offset="0%" stopColor={highlightBar} stopOpacity="0" />
+                <Stop offset="50%" stopColor={highlightBar} stopOpacity={isVerifying ? '0.85' : '0.42'} />
+                <Stop offset="100%" stopColor={highlightBar} stopOpacity="0" />
+              </LinearGradient>
+            </Defs>
+            <Rect x={0} y={0} width={280} height={2} fill="url(#otpUnderlineGrad)" />
+          </Svg>
+        </View>
+
         {error ? (
           <View style={styles.errorRow}>
             <Feather name="alert-circle" size={13} color="#FCA5A5" />
             <Text style={styles.errorText}>{error}</Text>
           </View>
-        ) : (
-          <Text style={styles.helperText}>
-            {isVerifying
-              ? 'Verifying your code…'
-              : 'Tap the keyboard suggestion or paste — verifies automatically'}
-          </Text>
-        )}
+        ) : isVerifying ? (
+          <Text style={styles.verifyingText}>Verifying…</Text>
+        ) : null}
 
         {onResend ? (
           <View style={styles.resendRow}>
@@ -548,7 +486,7 @@ export const OtpVerificationCard: React.FC<OtpVerificationCardProps> = ({
         ) : null}
       </Animated.View>
 
-      {/* STATE 2: Smooth "Verified successfully" Morph Card */}
+      {/* STATE 2: Smooth Apple-Green "Verified successfully" Morph */}
       <Animated.View
         pointerEvents={isSuccess ? 'auto' : 'none'}
         style={[
@@ -567,17 +505,18 @@ export const OtpVerificationCard: React.FC<OtpVerificationCardProps> = ({
             { transform: [{ scale: badgeScale }] },
           ]}
         >
-          {/* Layered warm ember halo behind the glowing rounded square */}
+          {/* Wide feathered green circular glow (never clipped!) */}
           <View style={styles.checkHalo} pointerEvents="none">
-            <Svg width="100%" height="100%" viewBox="0 0 180 180">
+            <Svg width="100%" height="100%" viewBox="0 0 220 220">
               <Defs>
-                <RadialGradient id="verifiedHalo" cx="50%" cy="50%" rx="50%" ry="50%">
-                  <Stop offset="0%" stopColor="#FB923C" stopOpacity="0.65" />
-                  <Stop offset="45%" stopColor="#EA580C" stopOpacity="0.32" />
-                  <Stop offset="100%" stopColor="#0D0D11" stopOpacity="0" />
+                <RadialGradient id="verifiedGreenHalo" cx="50%" cy="50%" rx="46%" ry="46%">
+                  <Stop offset="0%" stopColor="#4ADE80" stopOpacity="0.58" />
+                  <Stop offset="42%" stopColor="#30D158" stopOpacity="0.24" />
+                  <Stop offset="78%" stopColor="#000000" stopOpacity="0" />
+                  <Stop offset="100%" stopColor="#000000" stopOpacity="0" />
                 </RadialGradient>
               </Defs>
-              <Rect x={0} y={0} width={180} height={180} fill="url(#verifiedHalo)" />
+              <Rect x={0} y={0} width={220} height={220} fill="url(#verifiedGreenHalo)" />
             </Svg>
           </View>
 
@@ -596,58 +535,57 @@ export const OtpVerificationCard: React.FC<OtpVerificationCardProps> = ({
           </View>
         </Animated.View>
 
-        <Text style={styles.successSub}>Opening your workspace…</Text>
+        <View pointerEvents="none" style={styles.successBottomBar}>
+          <Svg width="100%" height="100%" viewBox="0 0 220 2" preserveAspectRatio="none">
+            <Defs>
+              <LinearGradient id="verifiedBottomGrad" x1="0" y1="0" x2="1" y2="0">
+                <Stop offset="0%" stopColor="#30D158" stopOpacity="0" />
+                <Stop offset="50%" stopColor="#4ADE80" stopOpacity="0.95" />
+                <Stop offset="100%" stopColor="#30D158" stopOpacity="0" />
+              </LinearGradient>
+            </Defs>
+            <Rect x={0} y={0} width={220} height={2} fill="url(#verifiedBottomGrad)" />
+          </Svg>
+        </View>
       </Animated.View>
     </View>
   );
 };
 
 const styles = StyleSheet.create({
-  card: {
+  root: {
     position: 'relative',
-    borderRadius: 24,
-    backgroundColor: 'rgba(18, 17, 22, 0.90)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.10)',
-    paddingHorizontal: 18,
-    paddingTop: 22,
-    paddingBottom: 22,
-    overflow: 'hidden',
-    minHeight: 238,
+    paddingVertical: 14,
+    minHeight: 224,
     justifyContent: 'center',
+    overflow: 'visible',
   },
-  ambientGlow: {
+  ambientBloom: {
     position: 'absolute',
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-  },
-  bottomGlowBar: {
-    position: 'absolute',
-    left: 24,
-    right: 24,
-    bottom: 0,
-    height: 3,
+    top: -40,
+    bottom: -40,
+    left: -32,
+    right: -32,
   },
   stateWrap: {
-    gap: 14,
+    gap: 20,
   },
   headerBlock: {
     alignItems: 'center',
-    gap: 4,
+    gap: 6,
   },
   heading: {
-    fontSize: 19,
+    fontSize: 28,
     fontWeight: '700',
     color: '#F8FAFC',
-    letterSpacing: -0.35,
+    letterSpacing: -0.7,
     textAlign: 'center',
   },
   subtitle: {
-    fontSize: 12.5,
-    color: 'rgba(235, 235, 245, 0.60)',
+    fontSize: 13.5,
+    color: 'rgba(235, 235, 245, 0.56)',
     textAlign: 'center',
+    lineHeight: 19,
   },
   sandboxPill: {
     alignSelf: 'center',
@@ -657,14 +595,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 5,
     borderRadius: 999,
-    backgroundColor: 'rgba(249, 115, 22, 0.14)',
+    backgroundColor: 'rgba(59, 130, 246, 0.14)',
     borderWidth: 1,
-    borderColor: 'rgba(249, 115, 22, 0.35)',
+    borderColor: 'rgba(56, 189, 248, 0.35)',
   },
   sandboxLbl: {
     fontSize: 11,
     fontWeight: '600',
-    color: '#FDBA74',
+    color: '#93C5FD',
   },
   sandboxCode: {
     fontSize: 13.5,
@@ -675,36 +613,24 @@ const styles = StyleSheet.create({
   slotsOuter: {
     position: 'relative',
     justifyContent: 'center',
+    paddingTop: 4,
   },
   slotsRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 7,
-  },
-  slotWrap: {
-    flex: 1,
-    position: 'relative',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  slotGlowHalo: {
-    position: 'absolute',
-    top: -10,
-    bottom: -14,
-    left: -8,
-    right: -8,
+    gap: 10,
   },
   slotBox: {
-    width: '100%',
-    height: 54,
-    borderRadius: 14,
-    borderWidth: 1.4,
+    flex: 1,
+    height: 58,
+    borderRadius: 15,
+    borderWidth: 1.5,
     alignItems: 'center',
     justifyContent: 'center',
   },
   slotDigit: {
-    fontSize: 22,
+    fontSize: 23,
     fontWeight: '700',
     color: '#FFFFFF',
   },
@@ -712,7 +638,7 @@ const styles = StyleSheet.create({
     width: 2,
     height: 22,
     borderRadius: 1,
-    backgroundColor: '#FB923C',
+    backgroundColor: '#38BDF8',
   },
   hiddenInput: {
     position: 'absolute',
@@ -725,20 +651,27 @@ const styles = StyleSheet.create({
     backgroundColor: 'transparent',
     fontSize: 18,
   },
-  helperText: {
-    fontSize: 11.5,
-    color: 'rgba(235, 235, 245, 0.48)',
+  underlineWrap: {
+    height: 2,
+    marginHorizontal: 12,
+    marginTop: -6,
+  },
+  verifyingText: {
+    fontSize: 12.5,
+    fontWeight: '500',
+    color: '#7DD3FC',
     textAlign: 'center',
-    lineHeight: 16,
+    marginTop: -6,
   },
   errorRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
+    marginTop: -6,
   },
   errorText: {
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: '500',
     color: '#FCA5A5',
   },
@@ -747,19 +680,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    paddingTop: 2,
   },
   resendPrompt: {
-    fontSize: 12,
-    color: 'rgba(235, 235, 245, 0.46)',
+    fontSize: 13,
+    color: 'rgba(235, 235, 245, 0.44)',
   },
   resendBtnText: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '600',
-    color: '#FB923C',
+    color: '#38BDF8',
   },
   resendBtnDisabled: {
-    color: 'rgba(235, 235, 245, 0.36)',
+    color: 'rgba(235, 235, 245, 0.34)',
   },
   successOverlay: {
     position: 'absolute',
@@ -769,41 +701,40 @@ const styles = StyleSheet.create({
     left: 0,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 14,
-    paddingHorizontal: 20,
+    gap: 18,
   },
   successTitle: {
-    fontSize: 22,
+    fontSize: 24,
     fontWeight: '700',
     color: '#FFFFFF',
-    letterSpacing: -0.45,
+    letterSpacing: -0.5,
     textAlign: 'center',
   },
   checkBadgeWrap: {
-    width: 84,
-    height: 84,
+    width: 88,
+    height: 88,
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
   },
   checkHalo: {
     position: 'absolute',
-    width: 170,
-    height: 170,
+    width: 220,
+    height: 220,
   },
   checkSquare: {
     width: 74,
     height: 74,
     borderRadius: 22,
-    backgroundColor: 'rgba(234, 88, 12, 0.24)',
+    backgroundColor: 'rgba(48, 209, 88, 0.22)',
     borderWidth: 2,
-    borderColor: '#FB923C',
+    borderColor: '#4ADE80',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  successSub: {
-    fontSize: 12.5,
-    color: 'rgba(235, 235, 245, 0.56)',
-    textAlign: 'center',
+  successBottomBar: {
+    width: 180,
+    height: 2,
+    marginTop: 4,
   },
 });

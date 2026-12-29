@@ -425,8 +425,15 @@ export const LoginScreen: React.FC = () => {
               <View style={styles.authTopRow}>
                 <TouchableOpacity
                   onPress={() => {
-                    if (mode === 'register' && regStep === 2) {
+                    if (mode === 'login' && loginOtpSent) {
+                      setLoginOtpSent(false);
+                      setLoginOtpCode('');
+                      setLoginOtpStatus('idle');
+                      setLoginSandboxOtp(null);
+                      setError('');
+                    } else if (mode === 'register' && regStep === 2) {
                       setRegStep(1);
+                      setRegOtpStatus('idle');
                       setError('');
                     } else {
                       setError('');
@@ -445,19 +452,19 @@ export const LoginScreen: React.FC = () => {
                 </View>
               </View>
 
-              {/* Centered Apple-scale auth title */}
-              <View style={styles.authHeader}>
-                <Text style={styles.authTitle}>
-                  {mode === 'login' ? 'Sign In' : regStep === 1 ? 'Register ISP' : 'Check Email'}
-                </Text>
-                <Text style={styles.authSub}>
-                  {mode === 'login'
-                    ? 'Enter your registered email to receive a 6-digit code'
-                    : regStep === 1
-                    ? 'Create your white-label billing workspace'
-                    : `Enter the 6-digit code sent to ${ownerEmail}`}
-                </Text>
-              </View>
+              {/* Centered Apple-scale auth title (hidden during OTP step so there's zero duplicate text) */}
+              {!(mode === 'login' && loginOtpSent) && !(mode === 'register' && regStep === 2) ? (
+                <View style={styles.authHeader}>
+                  <Text style={styles.authTitle}>
+                    {mode === 'login' ? 'Sign In' : 'Register ISP'}
+                  </Text>
+                  <Text style={styles.authSub}>
+                    {mode === 'login'
+                      ? 'Enter your registered email to receive a 6-digit code'
+                      : 'Create your white-label billing workspace'}
+                  </Text>
+                </View>
+              ) : null}
 
               {mode === 'login' ? (
                 <View style={styles.formStack}>
@@ -510,11 +517,11 @@ export const LoginScreen: React.FC = () => {
                         }}
                         onComplete={(digits) => handleVerifyLoginOtp(digits)}
                         status={loginOtpStatus}
-                        title="Let’s verify your email"
+                        title="Verify your email"
                         subtitle={
                           loginRolePreview
                             ? `Code sent to ${loginRolePreview}`
-                            : `Enter the 6-digit code sent to ${loginEmail}`
+                            : `Code sent to ${loginEmail}`
                         }
                         error={error}
                         cooldown={cooldown}
