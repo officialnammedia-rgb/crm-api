@@ -2329,6 +2329,10 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const updateSettings = useCallback(
     (patch: Partial<CRMSettings>) => {
+      if (!isAdmin) {
+        showToast('Only the owner can edit business settings');
+        return;
+      }
       updateTenant((t) => ({
         ...t,
         settings: { ...t.settings, ...patch },
@@ -2340,7 +2344,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
       }
       showToast('Settings saved');
     },
-    [showToast, updateTenant]
+    [isAdmin, showToast, updateTenant]
   );
 
   const resetDemoData = useCallback(async () => {

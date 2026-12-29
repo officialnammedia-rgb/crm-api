@@ -321,7 +321,7 @@ export const UpiSettingsModal: React.FC<{
   visible: boolean;
   onClose: () => void;
 }> = ({ visible, onClose }) => {
-  const { settings, updateSettings } = useCRM();
+  const { settings, updateSettings, isAdmin } = useCRM();
   const [tab, setTab] = useState<BrandSettingsTab>('brand');
 
   const [businessName, setBusinessName] = useState(settings.businessName);
@@ -392,6 +392,7 @@ export const UpiSettingsModal: React.FC<{
   };
 
   const handleSave = () => {
+    if (!isAdmin) return;
     const name = businessName.trim() || settings.businessName;
     updateSettings({
       businessName: name,
@@ -423,6 +424,8 @@ export const UpiSettingsModal: React.FC<{
     });
     onClose();
   };
+
+  if (!isAdmin) return null;
 
   return (
     <SheetModal
@@ -814,7 +817,9 @@ export const SettlementsListModal: React.FC<{
     () =>
       isAdmin
         ? settlements
-        : settlements.filter((s) => s.collectorId === activeCollector?.id),
+        : settlements.filter(
+            (s) => activeCollector && s.collectorId === activeCollector.id
+          ),
     [settlements, isAdmin, activeCollector]
   );
 
@@ -823,7 +828,7 @@ export const SettlementsListModal: React.FC<{
       visible={visible}
       onClose={onClose}
       title="Cash Handovers"
-      subtitle={`${list.length} settled handovers`}
+      subtitle={`${list.length} settled ${list.length === 1 ? 'handover' : 'handovers'}`}
     >
       {list.length === 0 ? (
         <EmptyState

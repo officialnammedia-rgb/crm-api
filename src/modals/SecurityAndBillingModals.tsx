@@ -145,6 +145,7 @@ export const SecurityCenterModal: React.FC<{
   const {
     session,
     activeTenant,
+    isAdmin,
     isSuperAdmin,
     securityPrefs,
     updateSecurityPrefs,
@@ -165,9 +166,9 @@ export const SecurityCenterModal: React.FC<{
 
   const scopedLogs = isSuperAdmin
     ? auditLogs.slice(0, 20)
-    : auditLogs
-        .filter((l) => l.tenantId === activeTenant.id)
-        .slice(0, 20);
+    : isAdmin
+    ? auditLogs.filter((l) => l.tenantId === activeTenant.id).slice(0, 20)
+    : [];
 
   return (
     <SheetModal
@@ -209,31 +210,33 @@ export const SecurityCenterModal: React.FC<{
         </View>
       </HairlineCard>
 
-      <HairlineCard padded={false}>
-        <View style={styles.logHeader}>
-          <Text style={styles.microLabel}>RECENT SECURITY EVENTS</Text>
-        </View>
-        {scopedLogs.length === 0 ? (
-          <Text style={styles.emptyLog}>No events recorded yet.</Text>
-        ) : (
-          scopedLogs.map((log, idx) => (
-            <View
-              key={log.id}
-              style={[
-                styles.logRow,
-                idx < scopedLogs.length - 1 && styles.rowBorder,
-              ]}
-            >
-              <View style={{ flex: 1 }}>
-                <Text style={styles.logEvent}>{log.event}</Text>
-                <Text style={styles.logMeta}>
-                  {log.actor} · {log.role} · {formatTimeAgo(log.timestamp)}
-                </Text>
+      {isSuperAdmin || isAdmin ? (
+        <HairlineCard padded={false}>
+          <View style={styles.logHeader}>
+            <Text style={styles.microLabel}>RECENT SECURITY EVENTS</Text>
+          </View>
+          {scopedLogs.length === 0 ? (
+            <Text style={styles.emptyLog}>No events recorded yet.</Text>
+          ) : (
+            scopedLogs.map((log, idx) => (
+              <View
+                key={log.id}
+                style={[
+                  styles.logRow,
+                  idx < scopedLogs.length - 1 && styles.rowBorder,
+                ]}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.logEvent}>{log.event}</Text>
+                  <Text style={styles.logMeta}>
+                    {log.actor} · {log.role} · {formatTimeAgo(log.timestamp)}
+                  </Text>
+                </View>
               </View>
-            </View>
-          ))
-        )}
-      </HairlineCard>
+            ))
+          )}
+        </HairlineCard>
+      ) : null}
 
       <TouchableOpacity onPress={logout} style={styles.cancelBtn}>
         <Feather name="log-out" size={14} color={colors.unpaidText} />

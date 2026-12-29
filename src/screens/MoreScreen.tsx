@@ -47,8 +47,16 @@ export const MoreScreen: React.FC<MoreScreenProps> = ({
     logout,
   } = useCRM();
 
-  const paidBillCount = bills.filter((b) => b.status === 'paid').length;
-  const totalSettled = settlements.reduce((s, r) => s + r.amount, 0);
+  const scopedBills = isAdmin
+    ? bills
+    : bills.filter((b) => activeCollector && b.collectorId === activeCollector.id);
+  const paidBillCount = scopedBills.filter((b) => b.status === 'paid').length;
+  const scopedSettlements = isAdmin
+    ? settlements
+    : settlements.filter(
+        (s) => activeCollector && s.collectorId === activeCollector.id
+      );
+  const totalSettled = scopedSettlements.reduce((s, r) => s + r.amount, 0);
 
   return (
     <ScrollView
@@ -92,23 +100,24 @@ export const MoreScreen: React.FC<MoreScreenProps> = ({
             subtitle={`${paidBillCount} issued · Branded PNG invoices`}
             onPress={onOpenBills}
           />
-          <MenuRow
-            icon="award"
-            title="Brand, Logo & UPI"
-            subtitle={
-              settings.upiId
-                ? `${settings.billPrefix}-XXXX · ${settings.upiId}`
-                : 'Set logo, GSTIN, address & UPI QR'
-            }
-            onPress={onOpenUpiSetup}
-          />
+          {isAdmin ? (
+            <MenuRow
+              icon="award"
+              title="Brand, Logo & UPI"
+              subtitle={
+                settings.upiId
+                  ? `${settings.billPrefix}-XXXX · ${settings.upiId}`
+                  : 'Set logo, GSTIN, address & UPI QR'
+              }
+              onPress={onOpenUpiSetup}
+            />
+          ) : null}
           <MenuRow
             icon="inbox"
             title="Cash Handovers"
-            subtitle={`${settlements.length} settlements · ${formatCurrency(
-              totalSettled,
-              settings.currencySymbol
-            )} total`}
+            subtitle={`${scopedSettlements.length} ${
+              scopedSettlements.length === 1 ? 'settlement' : 'settlements'
+            } · ${formatCurrency(totalSettled, settings.currencySymbol)} total`}
             onPress={onOpenSettlements}
             last
           />
@@ -117,21 +126,24 @@ export const MoreScreen: React.FC<MoreScreenProps> = ({
 
       {/* CATEGORY 2: Catalog & Zones */}
       <View>
-        <SectionLabel title="Catalog & Zones" />
+        <SectionLabel title={isAdmin ? 'Catalog & Zones' : 'Plans'} />
         <HairlineCard padded={false}>
           <MenuRow
             icon="wifi"
             title="ISP Plans"
             subtitle={`${plans.length} broadband packages`}
             onPress={onOpenPlans}
+            last={!isAdmin}
           />
-          <MenuRow
-            icon="map-pin"
-            title="Areas & Zones"
-            subtitle={`${areas.length} zones · ${collectors.length} collectors`}
-            onPress={onOpenAreas}
-            last
-          />
+          {isAdmin ? (
+            <MenuRow
+              icon="map-pin"
+              title="Areas & Zones"
+              subtitle={`${areas.length} zones · ${collectors.length} collectors`}
+              onPress={onOpenAreas}
+              last
+            />
+          ) : null}
         </HairlineCard>
       </View>
 
