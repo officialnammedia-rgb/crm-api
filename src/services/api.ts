@@ -238,12 +238,29 @@ export const api = {
   fetchAdminTenants: (tokenOverride?: string) =>
     apiRequest('/v1/admin/tenants', { tokenOverride }),
 
+  createAdminTenant: (payload: {
+    businessName: string;
+    ownerName: string;
+    ownerEmail: string;
+    ownerPhone: string;
+    city?: string;
+    durationMonths: 1 | 3 | 6 | 12;
+    gstEnabled?: boolean;
+    gstin?: string;
+    adminNotes?: string;
+  }) => apiRequest('/v1/admin/tenants', { method: 'POST', body: payload }),
+
   fetchTenantWorkspaceAdmin: (tenantId: string) =>
     apiRequest(`/v1/admin/tenants/${tenantId}/workspace`),
 
   updateAdminTenant: (
     tenantId: string,
-    patch: { status?: string; renewalDate?: string; adminNotes?: string }
+    patch: {
+      status?: string;
+      renewalDate?: string;
+      addMonths?: 1 | 3 | 6 | 12;
+      adminNotes?: string;
+    }
   ) =>
     apiRequest(`/v1/admin/tenants/${tenantId}`, {
       method: 'PATCH',

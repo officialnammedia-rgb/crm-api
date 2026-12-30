@@ -35,6 +35,7 @@ export const SuperAdminScreen: React.FC = () => {
     auditLogs,
     logout,
     impersonateTenant,
+    createTenantAdmin,
     updateTenantAdmin,
     deleteTenant,
     updateSuperAdminConfig,
@@ -44,6 +45,48 @@ export const SuperAdminScreen: React.FC = () => {
   const [query, setQuery] = useState('');
   const [selectedTenantId, setSelectedTenantId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
+  const [newBizName, setNewBizName] = useState('');
+  const [newOwnerName, setNewOwnerName] = useState('');
+  const [newOwnerEmail, setNewOwnerEmail] = useState('');
+  const [newOwnerPhone, setNewOwnerPhone] = useState('');
+  const [newCity, setNewCity] = useState('');
+  const [newDuration, setNewDuration] = useState<1 | 3 | 6 | 12>(3);
+  const [addErr, setAddErr] = useState('');
+  const [addBusy, setAddBusy] = useState(false);
+
+  const handleAddIsp = async () => {
+    setAddErr('');
+    if (!newBizName.trim() || !newOwnerName.trim() || !newOwnerEmail.includes('@')) {
+      setAddErr('Enter business name, owner name, and valid email.');
+      return;
+    }
+    if (newOwnerPhone.replace(/[^\d]/g, '').length < 10) {
+      setAddErr('Enter a valid 10-digit mobile number.');
+      return;
+    }
+    setAddBusy(true);
+    const res = await createTenantAdmin({
+      businessName: newBizName.trim(),
+      ownerName: newOwnerName.trim(),
+      ownerEmail: newOwnerEmail.trim().toLowerCase(),
+      ownerPhone: newOwnerPhone.trim(),
+      city: newCity.trim() || undefined,
+      durationMonths: newDuration,
+    });
+    setAddBusy(false);
+    if (!res.ok) {
+      setAddErr(res.error || 'Could not create ISP.');
+      return;
+    }
+    setNewBizName('');
+    setNewOwnerName('');
+    setNewOwnerEmail('');
+    setNewOwnerPhone('');
+    setNewCity('');
+    setNewDuration(3);
+    setAddOpen(false);
+  };
 
   const [notesDraft, setNotesDraft] = useState('');
   const [platformNameDraft, setPlatformNameDraft] = useState(superAdmin.platformName);
@@ -140,6 +183,17 @@ export const SuperAdminScreen: React.FC = () => {
               </Text>
             </View>
             <View style={styles.headerBtns}>
+              <TouchableOpacity
+                onPress={() => {
+                  setAddErr('');
+                  setAddOpen(true);
+                }}
+                style={styles.addIspBtn}
+                activeOpacity={0.8}
+              >
+                <Feather name="plus" size={14} color={colors.textInverse} />
+                <Text style={styles.addIspTxt}>Add</Text>
+              </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => {
                   setPlatformNameDraft(superAdmin.platformName);
@@ -420,9 +474,28 @@ export const SuperAdminScreen: React.FC = () => {
             </HairlineCard>
 
             <HairlineCard>
-              <Text style={styles.cardCap}>Extend Renewal / Grace Period</Text>
+              <Text style={styles.cardCap}>Mark Payment Received (UPI / QR)</Text>
               <View style={styles.chipsRow}>
-                {[7, 30, 90].map((days) => (
+                {([1, 3, 6, 12] as const).map((m) => (
+                  <PillChip
+                    key={m}
+                    label={`${m}M · ${formatCurrency(m * PLATFORM_PRICING.monthlyPrice, '₹')}`}
+                    compact
+                    onPress={() =>
+                      updateTenantAdmin(selectedTenant.id, { addMonths: m })
+                    }
+                  />
+                ))}
+              </View>
+              <Text style={styles.helperText}>
+                Extends renewal date automatically and unlocks full access immediately.
+              </Text>
+            </HairlineCard>
+
+            <HairlineCard>
+              <Text style={styles.cardCap}>Grace Period / Manual Adjust</Text>
+              <View style={styles.chipsRow}>
+                {[7, 14].map((days) => (
                   <PillChip
                     key={days}
                     label={`+${days} days`}
@@ -474,6 +547,106 @@ export const SuperAdminScreen: React.FC = () => {
             </TouchableOpacity>
           </SheetModal>
         ) : null}
+
+        {/* Add ISP Owner Sheet */}
+        <SheetModal
+          visible={addOpen}
+          onClose={() => setAddOpen(false)}
+          title="Add ISP Owner"
+          subtitle="Activates immediately — owner signs in with Email OTP"
+          footer={
+            <TouchableOpacity
+              onPress={handleAddIsp}
+              disabled={addBusy}
+              style={[styles.openWsBtn, addBusy && { opacity: 0.6 }]}
+              activeOpacity={0.82}
+            >
+              <Text style={styles.openWsText}>
+                {addBusy
+                  ? 'Creating…'
+                  : `Activate ISP (${newDuration}M · ${formatCurrency(
+                      newDuration * PLATFORM_PRICING.monthlyPrice,
+                      '₹'
+                    )})`}
+              </Text>
+            </TouchableOpacity>
+          }
+        >
+          {addErr ? (
+            <View style={{ padding: 10, borderRadius: radius.sm, backgroundColor: colors.unpaidBg }}>
+              <Text style={{ fontSize: 12.5, color: colors.unpaidText, fontWeight: '600' }}>
+                {addErr}
+              </Text>
+            </View>
+          ) : null}
+          <View style={styles.field}>
+            <Text style={styles.miniLbl}>ISP / Business Name *</Text>
+            <TextInput
+              value={newBizName}
+              onChangeText={setNewBizName}
+              placeholder="e.g. FastNet Broadband"
+              placeholderTextColor={colors.textMuted}
+              style={styles.input}
+            />
+          </View>
+          <View style={styles.field}>
+            <Text style={styles.miniLbl}>Owner Name *</Text>
+            <TextInput
+              value={newOwnerName}
+              onChangeText={setNewOwnerName}
+              placeholder="Owner full name"
+              placeholderTextColor={colors.textMuted}
+              style={styles.input}
+            />
+          </View>
+          <View style={styles.field}>
+            <Text style={styles.miniLbl}>Owner Email (OTP Login) *</Text>
+            <TextInput
+              value={newOwnerEmail}
+              onChangeText={setNewOwnerEmail}
+              autoCapitalize="none"
+              keyboardType="email-address"
+              placeholder="owner@isp.com"
+              placeholderTextColor={colors.textMuted}
+              style={styles.input}
+            />
+          </View>
+          <View style={styles.field}>
+            <Text style={styles.miniLbl}>Owner Mobile *</Text>
+            <TextInput
+              value={newOwnerPhone}
+              onChangeText={setNewOwnerPhone}
+              keyboardType="phone-pad"
+              placeholder="10-digit mobile number"
+              placeholderTextColor={colors.textMuted}
+              style={[styles.input, typography.tabular]}
+            />
+          </View>
+          <View style={styles.field}>
+            <Text style={styles.miniLbl}>City (Optional)</Text>
+            <TextInput
+              value={newCity}
+              onChangeText={setNewCity}
+              placeholder="City"
+              placeholderTextColor={colors.textMuted}
+              style={styles.input}
+            />
+          </View>
+          <View style={styles.field}>
+            <Text style={styles.miniLbl}>Prepaid Plan Duration</Text>
+            <View style={styles.chipsRow}>
+              {([1, 3, 6, 12] as const).map((m) => (
+                <PillChip
+                  key={m}
+                  label={`${m}M · ${formatCurrency(m * PLATFORM_PRICING.monthlyPrice, '₹')}`}
+                  compact
+                  active={newDuration === m}
+                  onPress={() => setNewDuration(m)}
+                />
+              ))}
+            </View>
+          </View>
+        </SheetModal>
 
         {/* Platform Settings */}
         <SheetModal
@@ -597,8 +770,23 @@ const styles = StyleSheet.create({
   },
   headerBtns: {
     flexDirection: 'row',
+    alignItems: 'center',
     gap: 8,
     marginTop: 4,
+  },
+  addIspBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    height: 36,
+    paddingHorizontal: 13,
+    borderRadius: radius.pill,
+    backgroundColor: colors.text,
+  },
+  addIspTxt: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.textInverse,
   },
   iconBtn: {
     width: 36,

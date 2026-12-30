@@ -1,20 +1,22 @@
 import React, { useEffect, useState } from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Linking, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useCRM } from '../store/CRMContext';
 import { PLATFORM_PRICING } from '../types/crm';
 import { colors, radius, spacing, typography } from '../theme/tokens';
 import {
-  diffDaysFromToday,
   formatExactDateTime,
   formatFullDate,
   formatTimeAgo,
 } from '../utils/dates';
 import { formatCurrency } from '../utils/format';
 import { checkBiometricSupport, maskPhone } from '../utils/security';
+import { buildUpiUri, openWhatsAppChat } from '../utils/whatsapp';
+import { QrCodeSvg } from '../components/QrCodeSvg';
 import {
   HairlineCard,
   MinimalSwitch,
+  PillChip,
   SheetModal,
 } from '../components/MinimalPrimitives';
 
@@ -22,119 +24,119 @@ export const SubscriptionMandateModal: React.FC<{
   visible: boolean;
   onClose: () => void;
 }> = ({ visible, onClose }) => {
-  const { activeTenant, toggleMandateAutoDebit, cancelOwnMandate } = useCRM();
-  const mandate = activeTenant.mandate;
-  const trialDaysLeft = Math.max(0, diffDaysFromToday(mandate.trialEndsAt));
-  const isTrial = mandate.status === 'trial_active';
-  const paymentsActive = mandate.authAmount > 0;
+  const { activeTenant, settings, billingState, platformBilling } = useCRM();
+  const [months, setMonths] = useState<1 | 3 | 6 | 12>(3);
 
-  const statusColor =
-    mandate.status === 'active'
-      ? colors.paidText
-      : mandate.status === 'trial_active'
-      ? colors.dueText
-      : colors.unpaidText;
-  const statusBg =
-    mandate.status === 'active'
-      ? colors.paidBg
-      : mandate.status === 'trial_active'
-      ? colors.dueBg
-      : colors.unpaidBg;
+  const amount = months * (platformBilling.monthlyPrice || PLATFORM_PRICING.monthlyPrice);
+  const isGrace = billingState.mode === 'grace_readonly';
+  const hasUpi = Boolean(platformBilling.upiId);
+  const upiUri = hasUpi
+    ? buildUpiUri({
+        upiId: platformBilling.upiId,
+        payeeName: platformBilling.payeeName || 'Next 19',
+        amount,
+        note: `${settings.businessName} ${months}M`,
+      })
+    : '';
+
+  const handlePayUpi = () => {
+    if (upiUri) Linking.openURL(upiUri).catch(() => {});
+  };
+
+  const handleSendScreenshot = () => {
+    const msg = `Hi! I have paid ${formatCurrency(amount, '₹')} for *${settings.businessName}* (${settings.ownerEmail || settings.ownerPhone}) — *${months} Month${months === 1 ? '' : 's'}* subscription renewal. Sharing screenshot here.`;
+    openWhatsAppChat(platformBilling.whatsapp, msg, '91');
+  };
+
+  const statusColor = isGrace ? colors.dueText : colors.paidText;
+  const statusBg = isGrace ? colors.dueBg : colors.paidBg;
 
   return (
     <SheetModal
       visible={visible}
       onClose={onClose}
-      title="Plan & Access"
-      subtitle={`${PLATFORM_PRICING.planName} · ₹2,500 / month`}
+      title={isGrace ? 'Renew Subscription' : 'Plan & Access'}
+      subtitle={`${PLATFORM_PRICING.planName} · ₹${platformBilling.monthlyPrice || 2500} / month`}
     >
       <HairlineCard>
         <View style={styles.topRow}>
           <View>
             <Text style={styles.microLabel}>Single Standard Plan</Text>
             <Text style={[styles.heroPrice, typography.tabular]}>
-              {formatCurrency(PLATFORM_PRICING.monthlyPrice)}
-              <Text style={styles.heroUnit}> / mo</Text>
+              {formatCurrency(amount, '₹')}
+              <Text style={styles.heroUnit}> / {months}M</Text>
             </Text>
           </View>
           <View style={[styles.badge, { backgroundColor: statusBg }]}>
             <Text style={[styles.badgeText, { color: statusColor }]}>
-              {!paymentsActive
-                ? 'FULL ACCESS'
-                : isTrial
-                ? `TRIAL · ${trialDaysLeft}d LEFT`
-                : mandate.status.replace('_', ' ').toUpperCase()}
+              {isGrace
+                ? `READ-ONLY · ${billingState.graceDaysLeft}d LEFT`
+                : 'ACTIVE'}
             </Text>
           </View>
         </View>
 
         <Text style={styles.descText}>
-          {!paymentsActive
-            ? 'All Standard Plan features are currently unlocked with billing paused. No payment or autopay mandate is active.'
-            : isTrial
-            ? `Your ₹1 mandate is verified. First automated ₹2,500 debit is scheduled on ${formatFullDate(
-                mandate.nextDebitDate
-              )}.`
-            : mandate.status === 'active'
-            ? `Autopay active. Next automated debit of ₹2,500 is scheduled on ${formatFullDate(
-                mandate.nextDebitDate
-              )}.`
-            : 'Autopay mandate is inactive. Contact support to reactivate.'}
+          {isGrace
+            ? `Subscription expired. You have ${billingState.graceDaysLeft} day(s) of read-only access left to renew. Your data is safe and will be unlocked right after payment verification.`
+            : `Active till ${formatFullDate(
+                billingState.renewalDate || activeTenant.renewalDate
+              )}. Renew early anytime — days are added on top of your current expiry.`}
         </Text>
-      </HairlineCard>
 
-      <HairlineCard padded={false}>
-        <InfoRow label="Access ID" value={mandate.mandateId} mono />
-        <InfoRow
-          label="Billing Status"
-          value={!paymentsActive ? 'Paused (Complimentary access)' : '₹1 e-Mandate paid'}
-        />
-        {paymentsActive && mandate.upiHandle ? (
-          <InfoRow label="UPI Handle" value={mandate.upiHandle} />
-        ) : null}
-        <InfoRow
-          label="Renewal Date"
-          value={formatFullDate(mandate.nextDebitDate)}
-          last={!mandate.lastDebitAt}
-        />
-        {mandate.lastDebitAt ? (
-          <InfoRow
-            label="Last Debit"
-            value={`${formatCurrency(mandate.lastDebitAmount ?? 2500)} · ${formatTimeAgo(
-              mandate.lastDebitAt
-            )}`}
-            last
-          />
-        ) : null}
-      </HairlineCard>
-
-      {paymentsActive && mandate.status !== 'cancelled' ? (
-        <HairlineCard>
-          <View style={styles.switchRow}>
-            <View style={{ flex: 1, paddingRight: 12 }}>
-              <Text style={styles.rowTitle}>Automated monthly debit</Text>
-              <Text style={styles.rowSub}>
-                Razorpay UPI Autopay · ₹2,500 / month
-              </Text>
-            </View>
-            <MinimalSwitch
-              value={mandate.autoDebitEnabled}
-              onValueChange={toggleMandateAutoDebit}
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 12 }}>
+          {([1, 3, 6, 12] as const).map((m) => (
+            <PillChip
+              key={m}
+              label={m === 3 ? '3M (Popular)' : `${m}M`}
+              compact
+              active={months === m}
+              onPress={() => setMonths(m)}
             />
+          ))}
+        </View>
+      </HairlineCard>
+
+      {hasUpi ? (
+        <HairlineCard>
+          <View style={{ alignItems: 'center', gap: 10, paddingVertical: 6 }}>
+            <QrCodeSvg value={upiUri} size={172} color={colors.text} />
+            <Text style={[styles.rowTitle, typography.tabular]}>
+              {formatCurrency(amount, '₹')} · {platformBilling.upiId}
+            </Text>
+            <Text style={styles.rowSub}>
+              Scan with GPay, PhonePe, Paytm, or any UPI app
+            </Text>
           </View>
+          <TouchableOpacity
+            onPress={handlePayUpi}
+            activeOpacity={0.82}
+            style={styles.upiPrimaryBtn}
+          >
+            <Feather name="smartphone" size={15} color={colors.textInverse} />
+            <Text style={styles.upiPrimaryText}>
+              Pay {formatCurrency(amount, '₹')} with UPI App
+            </Text>
+          </TouchableOpacity>
         </HairlineCard>
       ) : null}
 
-      {paymentsActive && mandate.status !== 'cancelled' ? (
-        <TouchableOpacity
-          onPress={cancelOwnMandate}
-          style={styles.cancelBtn}
-          activeOpacity={0.75}
+      <TouchableOpacity
+        onPress={handleSendScreenshot}
+        activeOpacity={0.82}
+        style={hasUpi ? styles.waOutlineBtn : styles.upiPrimaryBtn}
+      >
+        <Feather
+          name="send"
+          size={15}
+          color={hasUpi ? colors.accent : colors.textInverse}
+        />
+        <Text
+          style={hasUpi ? styles.waOutlineText : styles.upiPrimaryText}
         >
-          <Feather name="x-circle" size={14} color={colors.unpaidText} />
-          <Text style={styles.cancelBtnText}>Cancel autopay mandate</Text>
-        </TouchableOpacity>
-      ) : null}
+          Send Payment Screenshot on WhatsApp
+        </Text>
+      </TouchableOpacity>
     </SheetModal>
   );
 };
@@ -381,5 +383,36 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
     color: colors.unpaidText,
+  },
+  upiPrimaryBtn: {
+    marginTop: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    height: 44,
+    borderRadius: radius.md,
+    backgroundColor: colors.accent,
+  },
+  upiPrimaryText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.textInverse,
+  },
+  waOutlineBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    height: 44,
+    borderRadius: radius.md,
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: colors.accentBorder,
+  },
+  waOutlineText: {
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: colors.accent,
   },
 });

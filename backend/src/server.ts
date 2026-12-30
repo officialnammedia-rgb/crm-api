@@ -215,9 +215,103 @@ async function requireTenantOwner(req: FastifyRequest, reply: FastifyReply) {
   }
 }
 
+export interface BillingState {
+  mode: 'active' | 'grace_readonly' | 'locked';
+  renewalDate: string | null;
+  daysPastDue: number;
+  graceDaysLeft: number;
+  daysUntilRenewal: number;
+}
+
+function computeBillingState(tenant: {
+  status?: string;
+  renewal_date?: string | Date | null;
+}): BillingState {
+  if (tenant.status === 'suspended') {
+    return {
+      mode: 'locked',
+      renewalDate: tenant.renewal_date ? String(tenant.renewal_date).slice(0, 10) : null,
+      daysPastDue: 0,
+      graceDaysLeft: 0,
+      daysUntilRenewal: 0,
+    };
+  }
+  if (!tenant.renewal_date) {
+    return {
+      mode: 'active',
+      renewalDate: null,
+      daysPastDue: 0,
+      graceDaysLeft: config.graceDays,
+      daysUntilRenewal: 30,
+    };
+  }
+  const renewalISO = String(tenant.renewal_date).slice(0, 10);
+  const today = new Date(`${todayISO()}T00:00:00Z`);
+  const renewal = new Date(`${renewalISO}T00:00:00Z`);
+  if (Number.isNaN(renewal.getTime())) {
+    return {
+      mode: 'active',
+      renewalDate: renewalISO,
+      daysPastDue: 0,
+      graceDaysLeft: config.graceDays,
+      daysUntilRenewal: 30,
+    };
+  }
+  const diffDays = Math.round((today.getTime() - renewal.getTime()) / (1000 * 60 * 60 * 24));
+  if (diffDays <= 0) {
+    return {
+      mode: 'active',
+      renewalDate: renewalISO,
+      daysPastDue: 0,
+      graceDaysLeft: config.graceDays,
+      daysUntilRenewal: Math.abs(diffDays),
+    };
+  }
+  if (diffDays <= config.graceDays) {
+    return {
+      mode: 'grace_readonly',
+      renewalDate: renewalISO,
+      daysPastDue: diffDays,
+      graceDaysLeft: Math.max(0, config.graceDays - diffDays),
+      daysUntilRenewal: 0,
+    };
+  }
+  return {
+    mode: 'locked',
+    renewalDate: renewalISO,
+    daysPastDue: diffDays,
+    graceDaysLeft: 0,
+    daysUntilRenewal: 0,
+  };
+}
+
+function getPlatformBillingInfo() {
+  return {
+    upiId: config.platformUpiId,
+    payeeName: config.platformUpiPayee || config.platformName,
+    whatsapp: config.platformWhatsapp || config.superAdminPhone,
+    monthlyPrice: config.standardMonthlyPrice,
+    graceDays: config.graceDays,
+  };
+}
+
+function denyIfReadOnly(
+  actor: { billing?: BillingState },
+  reply: FastifyReply
+): boolean {
+  if (actor.billing?.mode === 'grace_readonly') {
+    reply.code(402).send({
+      error: `Subscription expired — Read-only mode. Renew within ${actor.billing.graceDaysLeft} day(s) to continue updating records. Your data is safe.`,
+      billingMode: 'grace_readonly',
+    });
+    return true;
+  }
+  return false;
+}
+
 /**
  * Loads live tenant status + collector permissions inside an RLS-scoped transaction.
- * Never trusts stale JWT permissions or suspended workspaces.
+ * Never trusts stale JWT permissions or suspended/expired workspaces.
  */
 async function loadActiveActor(
   client: pg.PoolClient,
@@ -227,9 +321,11 @@ async function loadActiveActor(
   statusCode?: number;
   error?: string;
   tenant?: any;
+  billing?: BillingState;
   collector?: {
     id: string;
     name: string;
+    code?: string;
     areaIds: string[];
     permissions: Record<string, boolean>;
   } | null;
@@ -241,17 +337,25 @@ async function loadActiveActor(
   if (!tenant) {
     return { ok: false, statusCode: 404, error: 'ISP workspace not found' };
   }
-  if (tenant.status === 'suspended') {
-    return { ok: false, statusCode: 403, error: 'ISP workspace is suspended' };
+  const billing = computeBillingState(tenant);
+  if (tenant.status === 'suspended' || billing.mode === 'locked') {
+    return {
+      ok: false,
+      statusCode: 403,
+      error:
+        tenant.status === 'suspended'
+          ? 'ISP workspace is suspended. Contact support to reactivate — your data is safe.'
+          : 'Subscription expired over 7 days ago. Renew via UPI to reactivate — your data is safe.',
+    };
   }
   if (auth.app_role === 'admin') {
-    return { ok: true, tenant, collector: null };
+    return { ok: true, tenant, billing, collector: null };
   }
   if (!auth.collector_id || !isValidUuid(auth.collector_id)) {
     return { ok: false, statusCode: 403, error: 'Invalid collector identity' };
   }
   const cRes = await client.query(
-    `SELECT id, name, area_ids, permissions, active FROM public.collectors WHERE id = $1`,
+    `SELECT id, name, code, area_ids, permissions, active FROM public.collectors WHERE id = $1`,
     [auth.collector_id]
   );
   const col = cRes.rows[0];
@@ -261,9 +365,11 @@ async function loadActiveActor(
   return {
     ok: true,
     tenant,
+    billing,
     collector: {
       id: col.id,
       name: col.name,
+      code: col.code,
       areaIds: Array.isArray(col.area_ids) ? col.area_ids : [],
       permissions: { ...DEFAULT_COLLECTOR_PERMISSIONS, ...(col.permissions || {}) },
     },
@@ -539,12 +645,18 @@ app.get('/terms', async (_req, reply) => {
        <p class="meta">${config.platformName} ISP CRM &amp; Billing · Last updated December 2026</p>
        <h2>1. Service Scope</h2>
        <p>${config.platformName} provides white-label billing, customer management, receipt generation, and field collector tracking software for Internet Service Providers (ISPs).</p>
-       <h2>2. Data Ownership &amp; Responsibility</h2>
-       <p>Each ISP retains full ownership of its customer records, plans, and invoices. ISP owners are responsible for managing collector permissions, ensuring accurate GST/tax settings, and complying with applicable local regulations and customer messaging consent.</p>
-       <h2>3. Availability &amp; Billing</h2>
-       <p>Features are provided under our standard single-plan SaaS terms. We maintain encrypted HTTPS transport, automated backups, and strict tenant separation. Abuse, unauthorized access attempts, or spam may result in account suspension.</p>
-       <h2>4. Support</h2>
-       <p>Contact <a href="mailto:${config.superAdminEmail}">${config.superAdminEmail}</a> for billing or technical support.</p>`
+       <h2>2. Subscription, Billing &amp; 7-Day Grace Period</h2>
+       <ul>
+         <li>Standard plan pricing is <strong>₹${config.standardMonthlyPrice}/month</strong> (commonly billed quarterly or monthly upfront via UPI/QR or approved payment methods).</li>
+         <li>If a subscription passes its renewal date, the workspace enters a <strong>7-day read-only grace period</strong>. During this window, you and your collectors can still view customers and past bills, but cannot create, update, or mark payments.</li>
+         <li>If still unpaid after 7 days, the workspace is locked until renewed. <strong>We do not delete your data immediately</strong> — records remain safely archived for at least 90 days so you can reactivate anytime without losing history.</li>
+       </ul>
+       <h2>3. Data Ownership &amp; Acceptable Use</h2>
+       <p>Each ISP retains full ownership of its subscriber records, plans, and invoices. ISP owners are responsible for managing collector permissions, ensuring accurate GST/tax settings, and obtaining customer consent for billing messages.</p>
+       <h2>4. Refunds &amp; Cancellation</h2>
+       <p>You may stop renewing at any time with zero cancellation penalties. Because access is provisioned immediately per prepaid period, completed billing periods are generally non-refundable except in cases of verified billing error or extended platform outage.</p>
+       <h2>5. Support</h2>
+       <p>Contact <a href="mailto:${config.superAdminEmail}">${config.superAdminEmail}</a> for billing, reactivation, or technical support.</p>`
     )
   );
 });
@@ -1101,6 +1213,8 @@ app.get('/v1/workspace', { preHandler: requireTenantMember }, async (req, reply)
 
     return {
       tenant: actor.tenant,
+      billing: actor.billing,
+      platformBilling: getPlatformBillingInfo(),
       mandate: mandate.rows[0] || null,
       areas: areas.rows,
       plans: plans.rows,
@@ -1183,6 +1297,9 @@ app.patch('/v1/settings', { preHandler: requireTenantOwner }, async (req, reply)
 
   try {
     return await withScope({ role: 'admin', tenantId }, async (client) => {
+      const actor = await loadActiveActor(client, req.auth!);
+      if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+      if (denyIfReadOnly(actor, reply)) return;
       const res = await client.query(
         `UPDATE public.tenants SET
            business_name = COALESCE($1, business_name),
@@ -1299,6 +1416,7 @@ app.post('/v1/customers', { preHandler: requireTenantMember }, async (req, reply
       async (client) => {
         const actor = await loadActiveActor(client, req.auth!);
         if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+        if (denyIfReadOnly(actor, reply)) return;
         if (!actorCan(actor, 'add_customer')) {
           return reply.code(403).send({ error: 'No permission to add customers' });
         }
@@ -1474,6 +1592,7 @@ app.patch('/v1/customers/:id', { preHandler: requireTenantMember }, async (req, 
     return await withScope({ role: req.auth!.app_role, tenantId }, async (client) => {
       const actor = await loadActiveActor(client, req.auth!);
       if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+      if (denyIfReadOnly(actor, reply)) return;
       if (!actorCan(actor, 'edit_customer')) {
         return reply.code(403).send({ error: 'No permission to edit customers' });
       }
@@ -1620,6 +1739,7 @@ app.post('/v1/customers/:id/pay', { preHandler: requireTenantMember }, async (re
     return await withScope({ role: req.auth!.app_role, tenantId }, async (client) => {
       const actor = await loadActiveActor(client, req.auth!);
       if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+      if (denyIfReadOnly(actor, reply)) return;
 
       const permKey = mode === 'offline' ? 'collect_offline' : 'collect_online';
       if (!actorCan(actor, permKey)) {
@@ -1803,6 +1923,7 @@ app.post('/v1/customers/:id/unpay', { preHandler: requireTenantMember }, async (
   return withScope({ role: req.auth!.app_role, tenantId }, async (client) => {
     const actor = await loadActiveActor(client, req.auth!);
     if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+    if (denyIfReadOnly(actor, reply)) return;
     if (!actorCan(actor, 'undo_payment')) {
       return reply.code(403).send({ error: 'No permission to revert payments' });
     }
@@ -1869,6 +1990,7 @@ app.post('/v1/customers/:id/advance', { preHandler: requireTenantMember }, async
   return withScope({ role: req.auth!.app_role, tenantId }, async (client) => {
     const actor = await loadActiveActor(client, req.auth!);
     if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+    if (denyIfReadOnly(actor, reply)) return;
     if (!actorCan(actor, 'record_advance')) {
       return reply.code(403).send({ error: 'Advance collection disabled' });
     }
@@ -2303,6 +2425,99 @@ app.get('/v1/admin/tenants/:id/workspace', { preHandler: requireSuperAdmin }, as
   });
 });
 
+app.post('/v1/admin/tenants', { preHandler: requireSuperAdmin }, async (req, reply) => {
+  const schema = z.object({
+    businessName: z.string().min(2).max(100),
+    ownerName: z.string().min(2).max(100),
+    ownerEmail: z.string().email().max(160),
+    ownerPhone: z.string().min(8).max(20),
+    city: z.string().max(60).optional(),
+    brandColor: z.string().max(16).default('#1E3A5F'),
+    durationMonths: z.union([z.literal(1), z.literal(3), z.literal(6), z.literal(12)]).default(3),
+    gstEnabled: z.boolean().default(false),
+    gstin: z.string().max(24).optional(),
+    adminNotes: z.string().max(500).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return reply.code(400).send({ error: 'Invalid ISP details' });
+  }
+  const d = parsed.data;
+  const emailNorm = normalizeEmail(d.ownerEmail);
+  const phone10 = normalizePhone10(d.ownerPhone);
+  if (phone10.length !== 10) {
+    return reply.code(400).send({ error: 'Enter a valid 10-digit mobile number' });
+  }
+  if ((await findAccountByIdentifier(emailNorm)) || (await findAccountByIdentifier(phone10))) {
+    return reply.code(409).send({ error: 'This email or mobile number is already registered.' });
+  }
+
+  const days = getTermDays(d.durationMonths);
+  const prefix = derivePrefix(d.businessName, 'ISP');
+  const mandateRef = `upi_manual_${Date.now().toString(36)}`;
+
+  try {
+    const tenant = await withScope({ role: 'superadmin' }, async (client) => {
+      const tRes = await client.query(
+        `INSERT INTO public.tenants (
+           business_name, tagline, brand_color, owner_name, owner_phone,
+           owner_email, support_phone, support_email, city, gst_enabled,
+           gstin, bill_prefix, user_prefix, status, saas_monthly_fee,
+           renewal_date, admin_notes
+         ) VALUES ($1,'Broadband & Internet Services',$2,$3,$4,$5,$4,$5,$6,$7,$8,$9,$10,'active',$11,current_date + $12::int,$13)
+         RETURNING *`,
+        [
+          d.businessName.trim(),
+          d.brandColor,
+          d.ownerName.trim(),
+          phone10,
+          emailNorm,
+          d.city?.trim() || '',
+          d.gstEnabled,
+          d.gstin?.trim().toUpperCase() || '',
+          prefix,
+          prefix.slice(0, 2) || 'ID',
+          config.standardMonthlyPrice,
+          days,
+          d.adminNotes?.trim() || '',
+        ]
+      );
+      const t = tRes.rows[0];
+      await client.query(
+        `INSERT INTO public.mandates (
+           tenant_id, mandate_id, provider, status, auth_amount,
+           recurring_amount, trial_starts_at, trial_ends_at, next_debit_date, auto_debit_enabled
+         ) VALUES ($1,$2,'manual_upi_qr','active',0,$3,current_date,current_date + $4::int,current_date + $4::int,false)`,
+        [t.id, mandateRef, config.standardMonthlyPrice, days]
+      );
+      await client.query(
+        `INSERT INTO public.areas (tenant_id, name, code) VALUES ($1, 'Zone 1', 'Z1')`,
+        [t.id]
+      );
+      await client.query(
+        `INSERT INTO public.plans (tenant_id, name, speed_mbps, price, cycle_days) VALUES
+         ($1, 'Basic 50', 50, 499, 30),
+         ($1, 'Home 100', 100, 699, 30),
+         ($1, 'Fiber 200', 200, 999, 30)`,
+        [t.id]
+      );
+      await writeAudit(
+        client,
+        t.id,
+        req.auth,
+        `Added ISP "${t.business_name}" (${d.durationMonths}M paid via UPI)`,
+        `${config.platformName} Super Admin`,
+        'superadmin'
+      );
+      return t;
+    });
+    return reply.code(201).send({ ok: true, tenant });
+  } catch (err) {
+    const mapped = dbErrStatus(err);
+    return reply.code(mapped.code).send({ error: mapped.msg });
+  }
+});
+
 app.patch('/v1/admin/tenants/:id', { preHandler: requireSuperAdmin }, async (req, reply) => {
   const { id } = req.params as { id: string };
   if (!isValidUuid(id)) return reply.code(400).send({ error: 'Invalid tenant ID' });
@@ -2310,12 +2525,44 @@ app.patch('/v1/admin/tenants/:id', { preHandler: requireSuperAdmin }, async (req
     .object({
       status: z.enum(['trial', 'active', 'past_due', 'suspended']).optional(),
       renewalDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      addMonths: z.union([z.literal(1), z.literal(3), z.literal(6), z.literal(12)]).optional(),
       adminNotes: z.string().max(500).optional(),
     })
     .safeParse(req.body);
   if (!body.success) return reply.code(400).send({ error: 'Invalid update' });
 
   const updated = await withScope({ role: 'superadmin' }, async (client) => {
+    let nextRenewal = body.data.renewalDate ?? null;
+    let nextStatus = body.data.status ?? null;
+    if (body.data.addMonths) {
+      const days = getTermDays(body.data.addMonths);
+      const extRes = await client.query(
+        `UPDATE public.tenants
+         SET status = 'active',
+             renewal_date = GREATEST(COALESCE(renewal_date, current_date), current_date) + $1::int,
+             admin_notes = COALESCE($2, admin_notes),
+             updated_at = now()
+         WHERE id = $3
+         RETURNING *`,
+        [days, body.data.adminNotes ?? null, id]
+      );
+      if (extRes.rows[0]) {
+        await client.query(
+          `UPDATE public.mandates SET status = 'active', next_debit_date = $1::date, last_debit_at = now(), last_debit_amount = $2, updated_at = now() WHERE tenant_id = $3`,
+          [extRes.rows[0].renewal_date, body.data.addMonths * config.standardMonthlyPrice, id]
+        );
+        await writeAudit(
+          client,
+          id,
+          req.auth,
+          `Marked ${body.data.addMonths}M paid (₹${body.data.addMonths * config.standardMonthlyPrice}) · Renewed till ${String(extRes.rows[0].renewal_date).slice(0, 10)}`,
+          `${config.platformName} Super Admin`,
+          'superadmin'
+        );
+      }
+      return extRes.rows[0];
+    }
+
     const res = await client.query(
       `UPDATE public.tenants
        SET status = COALESCE($1, status),
@@ -2324,14 +2571,22 @@ app.patch('/v1/admin/tenants/:id', { preHandler: requireSuperAdmin }, async (req
            updated_at = now()
        WHERE id = $4
        RETURNING *`,
-      [body.data.status ?? null, body.data.renewalDate ?? null, body.data.adminNotes ?? null, id]
+      [nextStatus, nextRenewal, body.data.adminNotes ?? null, id]
     );
     if (res.rows[0]) {
+      if (nextRenewal) {
+        await client.query(
+          `UPDATE public.mandates SET next_debit_date = $1::date, updated_at = now() WHERE tenant_id = $2`,
+          [nextRenewal, id]
+        );
+      }
       await writeAudit(
         client,
         id,
         req.auth,
-        `Super admin updated tenant (${body.data.status ?? 'metadata'})`
+        `Super admin updated tenant (${nextStatus ?? (nextRenewal ? `renewal ${nextRenewal}` : 'metadata')})`,
+        `${config.platformName} Super Admin`,
+        'superadmin'
       );
     }
     return res.rows[0];

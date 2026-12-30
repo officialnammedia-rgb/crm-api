@@ -145,6 +145,7 @@ function AppShell() {
     isSuperAdmin,
     impersonatingTenantId,
     exitImpersonation,
+    billingState,
     settings,
     isAdmin,
     activeCollector,
@@ -293,6 +294,23 @@ function AppShell() {
           },
         ]}
       >
+        {/* 7-Day Read-Only Grace Period Banner (calm, non-threatening) */}
+        {!isSuperAdmin && billingState.mode === 'grace_readonly' ? (
+          <View style={styles.graceBanner}>
+            <View style={styles.previewLeft}>
+              <Feather name="clock" size={13} color={colors.dueText} />
+              <Text style={styles.graceText} numberOfLines={1}>
+                Read-only · Renew in {billingState.graceDaysLeft}d (data safe)
+              </Text>
+            </View>
+            {isAdmin ? (
+              <TouchableOpacity onPress={() => setSubscriptionOpen(true)} hitSlop={8}>
+                <Text style={styles.graceRenew}>Renew</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        ) : null}
+
         {/* Super Admin support impersonation banner */}
         {isSuperAdmin && impersonatingTenantId ? (
           <View style={styles.supportBanner}>
@@ -604,6 +622,28 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
     color: colors.accent,
+    marginLeft: 10,
+  },
+  graceBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    backgroundColor: 'rgba(245, 158, 11, 0.14)',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: 'rgba(245, 158, 11, 0.35)',
+  },
+  graceText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.dueText,
+  },
+  graceRenew: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.dueText,
+    textDecorationLine: 'underline',
     marginLeft: 10,
   },
   previewBanner: {

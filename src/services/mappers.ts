@@ -2,6 +2,7 @@ import {
   Area,
   AuditLogEntry,
   Bill,
+  BillingState,
   Collector,
   CRMSettings,
   Customer,
@@ -10,6 +11,7 @@ import {
   Plan,
   PlanTermMonths,
   PLATFORM_PRICING,
+  PlatformBillingInfo,
   SettlementRecord,
   TenantWorkspace,
 } from '../types/crm';
@@ -222,6 +224,8 @@ export function mapMandate(row: any, tenantRow?: any): MandateRecord {
 export function mapWorkspacePayload(payload: any): {
   tenant: TenantWorkspace;
   auditLogs: AuditLogEntry[];
+  billing?: BillingState;
+  platformBilling?: PlatformBillingInfo;
 } {
   const t = payload.tenant;
   return {
@@ -243,6 +247,8 @@ export function mapWorkspacePayload(payload: any): {
       settlements: (payload.settlements || []).map(mapSettlement),
     },
     auditLogs: (payload.auditLogs || []).map(mapAuditLog),
+    billing: payload.billing || undefined,
+    platformBilling: payload.platformBilling || undefined,
   };
 }
 

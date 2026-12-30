@@ -38,6 +38,20 @@ export const config = {
     .replace(/[^\d]/g, '')
     .slice(-10),
   platformName: process.env.PLATFORM_NAME || 'Next 19',
+  platformUpiId: (process.env.PLATFORM_UPI_ID || '').trim(),
+  platformUpiPayee: (
+    process.env.PLATFORM_UPI_PAYEE ||
+    process.env.PLATFORM_NAME ||
+    'Next 19'
+  ).trim(),
+  platformWhatsapp: (
+    process.env.PLATFORM_WHATSAPP ||
+    process.env.SUPER_ADMIN_PHONE ||
+    '8810541185'
+  )
+    .replace(/[^\d]/g, '')
+    .slice(-10),
+  graceDays: 7,
 
   // Allowed CORS origins (comma-separated)
   corsOrigins: (process.env.CORS_ORIGINS || 'https://crm-api.namankumar.dev')

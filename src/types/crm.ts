@@ -234,6 +234,22 @@ export interface ActiveRole {
 
 export type TenantStatus = 'trial' | 'active' | 'past_due' | 'suspended';
 
+export interface BillingState {
+  mode: 'active' | 'grace_readonly' | 'locked';
+  renewalDate: string | null;
+  daysPastDue: number;
+  graceDaysLeft: number;
+  daysUntilRenewal: number;
+}
+
+export interface PlatformBillingInfo {
+  upiId: string;
+  payeeName: string;
+  whatsapp: string;
+  monthlyPrice: number;
+  graceDays: number;
+}
+
 export type MandateStatus =
   | 'pending_mandate'
   | 'trial_active'

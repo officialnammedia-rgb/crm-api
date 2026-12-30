@@ -15,6 +15,7 @@ import {
   AuditLogEntry,
   AuthSession,
   Bill,
+  BillingState,
   Collector,
   CollectorPermissions,
   CRMSettings,
@@ -26,6 +27,7 @@ import {
   Plan,
   PlanTermMonths,
   PLATFORM_PRICING,
+  PlatformBillingInfo,
   SecurityPreferences,
   SettlementRecord,
   SuperAdminConfig,
@@ -214,6 +216,8 @@ interface CRMContextValue {
   impersonatingTenantId: string | null;
   tenants: TenantWorkspace[];
   activeTenant: TenantWorkspace;
+  billingState: BillingState;
+  platformBilling: PlatformBillingInfo;
   session: AuthSession | null;
   lockedByBiometrics: boolean;
   securityPrefs: SecurityPreferences;
@@ -268,11 +272,20 @@ interface CRMContextValue {
   cancelOwnMandate: () => void;
 
   // Super Admin Actions
+  createTenantAdmin: (input: {
+    businessName: string;
+    ownerName: string;
+    ownerEmail: string;
+    ownerPhone: string;
+    city?: string;
+    durationMonths: 1 | 3 | 6 | 12;
+  }) => Promise<{ ok: boolean; error?: string }>;
   updateTenantAdmin: (
     tenantId: string,
     patch: {
       status?: TenantStatus;
       renewalDate?: string;
+      addMonths?: 1 | 3 | 6 | 12;
       adminNotes?: string;
       mandateStatus?: MandateRecord['status'];
     }
@@ -370,6 +383,20 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
     sessionTimeoutMinutes: 30,
   });
   const [session, setSession] = useState<AuthSession | null>(null);
+  const [billingState, setBillingState] = useState<BillingState>({
+    mode: 'active',
+    renewalDate: null,
+    daysPastDue: 0,
+    graceDaysLeft: 7,
+    daysUntilRenewal: 30,
+  });
+  const [platformBilling, setPlatformBilling] = useState<PlatformBillingInfo>({
+    upiId: '',
+    payeeName: 'Next 19',
+    whatsapp: DEFAULT_SUPER_ADMIN.phone,
+    monthlyPrice: PLATFORM_PRICING.monthlyPrice,
+    graceDays: 7,
+  });
   const [lockedByBiometrics, setLockedByBiometrics] = useState(false);
   const [impersonatingTenantId, setImpersonatingTenantId] = useState<string | null>(null);
   const [activeRole, setActiveRoleState] = useState<ActiveRole>({ type: 'admin' });
@@ -467,6 +494,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
           // Security: hold ONLY this tenant's workspace in memory when connected to live API!
           setTenants([mapped.tenant]);
           setAuditLogs(mapped.auditLogs);
+          if (mapped.billing) setBillingState(mapped.billing);
+          if (mapped.platformBilling) setPlatformBilling(mapped.platformBilling);
         }
         lastSyncAtRef.current = Date.now();
       } catch (err) {
@@ -1136,51 +1165,91 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
     [showToast]
   );
 
+  const createTenantAdmin = useCallback(
+    async (input: {
+      businessName: string;
+      ownerName: string;
+      ownerEmail: string;
+      ownerPhone: string;
+      city?: string;
+      durationMonths: 1 | 3 | 6 | 12;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      if (API_CONFIG.isConfigured && session?.role === 'superadmin') {
+        try {
+          await api.createAdminTenant(input);
+          await syncFromRemote('superadmin');
+          hapticSuccess();
+          showToast(`Added ${input.businessName} (${input.durationMonths}M active)`);
+          return { ok: true };
+        } catch (err: any) {
+          return { ok: false, error: err?.message || 'Could not create ISP account.' };
+        }
+      }
+      const ws = createRegisteredTenant({
+        businessName: input.businessName,
+        ownerName: input.ownerName,
+        supportEmail: input.ownerEmail,
+        ownerPhone: input.ownerPhone,
+        city: input.city,
+        brandColor: '#1E3A5F',
+        status: 'active',
+        mandateStatus: 'active',
+      });
+      setTenants((list) => [ws, ...list]);
+      hapticSuccess();
+      showToast(`Added ${input.businessName}`);
+      return { ok: true };
+    },
+    [session?.role, showToast, syncFromRemote]
+  );
+
   const updateTenantAdmin = useCallback(
     (
       tenantId: string,
       patch: {
         status?: TenantStatus;
         renewalDate?: string;
+        addMonths?: 1 | 3 | 6 | 12;
         adminNotes?: string;
         mandateStatus?: MandateRecord['status'];
       }
     ) => {
       hapticLight();
-      setTenants((list) =>
-        list.map((t) => {
-          if (t.id !== tenantId) return t;
-          return {
-            ...t,
-            status: patch.status ?? t.status,
-            renewalDate: patch.renewalDate ?? t.renewalDate,
-            adminNotes:
-              patch.adminNotes !== undefined ? patch.adminNotes : t.adminNotes,
-            mandate: patch.mandateStatus
-              ? { ...t.mandate, status: patch.mandateStatus }
-              : t.mandate,
-          };
-        })
-      );
       if (API_CONFIG.isConfigured && session?.role === 'superadmin') {
         api
           .updateAdminTenant(tenantId, {
             status: patch.status,
             renewalDate: patch.renewalDate,
+            addMonths: patch.addMonths,
             adminNotes: patch.adminNotes,
           })
+          .then(() => syncFromRemote('superadmin'))
           .catch(handleRemoteError);
-      } else {
-        appendAudit(
-          `Super admin updated tenant (${patch.status ?? patch.mandateStatus ?? 'metadata'})`,
-          'superadmin',
-          maskPhone(superAdmin.phone),
-          tenantId
+      }
+      if (!patch.addMonths) {
+        setTenants((list) =>
+          list.map((t) => {
+            if (t.id !== tenantId) return t;
+            return {
+              ...t,
+              status: patch.status ?? t.status,
+              renewalDate: patch.renewalDate ?? t.renewalDate,
+              adminNotes:
+                patch.adminNotes !== undefined ? patch.adminNotes : t.adminNotes,
+              mandate: patch.mandateStatus
+                ? { ...t.mandate, status: patch.mandateStatus }
+                : t.mandate,
+            };
+          })
         );
       }
-      showToast('ISP account updated');
+      showToast(
+        patch.addMonths
+          ? `Marked ${patch.addMonths}M paid & renewed`
+          : 'ISP account updated'
+      );
     },
-    [appendAudit, handleRemoteError, session?.role, showToast, superAdmin.phone]
+    [handleRemoteError, session?.role, showToast, syncFromRemote]
   );
 
   const deleteTenant = useCallback(
@@ -2420,6 +2489,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
       impersonatingTenantId,
       tenants,
       activeTenant,
+      billingState,
+      platformBilling,
       session,
       lockedByBiometrics,
       securityPrefs,
@@ -2447,6 +2518,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
       updateSecurityPrefs,
       toggleMandateAutoDebit,
       cancelOwnMandate,
+      createTenantAdmin,
       updateTenantAdmin,
       deleteTenant,
       impersonateTenant,
@@ -2492,6 +2564,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
       impersonatingTenantId,
       tenants,
       activeTenant,
+      billingState,
+      platformBilling,
       session,
       lockedByBiometrics,
       securityPrefs,
@@ -2519,6 +2593,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
       updateSecurityPrefs,
       toggleMandateAutoDebit,
       cancelOwnMandate,
+      createTenantAdmin,
       updateTenantAdmin,
       deleteTenant,
       impersonateTenant,
