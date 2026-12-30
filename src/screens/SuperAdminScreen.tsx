@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Alert,
   Platform,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -12,12 +13,27 @@ import {
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useCRM } from '../store/CRMContext';
-import { getPlatformPlanTier, PLATFORM_PLAN_TIERS, TenantStatus } from '../types/crm';
+import { useTheme } from '../theme/ThemeContext';
+import {
+  getPlatformPlanTier,
+  PLATFORM_PLAN_TIERS,
+  PLATFORM_PRICING,
+  TenantStatus,
+  TenantWorkspace,
+} from '../types/crm';
 import { QrCodeSvg } from '../components/QrCodeSvg';
 import { buildUpiUri } from '../utils/whatsapp';
-import { colors, radius, spacing, typography } from '../theme/tokens';
-import { addDaysISO, formatFullDate } from '../utils/dates';
-import { formatCurrency } from '../utils/format';
+import { radius, spacing, typography } from '../theme/tokens';
+import {
+  addDaysISO,
+  diffDaysFromToday,
+  formatExactDateTime,
+  formatFullDate,
+  formatTimeAgo,
+  getTodayISO,
+} from '../utils/dates';
+import { formatCurrency, percent } from '../utils/format';
+import { hapticLight, hapticSelection } from '../utils/haptics';
 import { BrandMark } from '../components/BrandMark';
 import {
   EmptyState,
@@ -26,11 +42,59 @@ import {
   SectionLabel,
   SheetModal,
 } from '../components/MinimalPrimitives';
+import {
+  ArcGaugeTile,
+  ChartRange,
+  DailyBarPoint,
+  GoalTrackCard,
+  HeroSplineCard,
+  RevenueChartSheet,
+  WaveStatTile,
+} from '../components/AnalyticsCharts';
 
 type AdminFilter = 'all' | TenantStatus;
 
+const LAUNCH_ISP_GOAL = 50;
+
+function getGreetingPrefix(): string {
+  const hour = new Date().getHours();
+  if (hour < 12) return 'GOOD MORNING';
+  if (hour < 17) return 'GOOD AFTERNOON';
+  return 'GOOD EVENING';
+}
+
+function getTenantDateISO(t: TenantWorkspace): string {
+  const raw = t.mandate?.authPaidAt || t.createdAt || '';
+  const match = raw.match(/^\d{4}-\d{2}-\d{2}/);
+  return match ? match[0] : getTodayISO();
+}
+
+function buildTenantMrrPoint(
+  tenants: TenantWorkspace[],
+  endIso: string,
+  fallbackFee: number
+) {
+  let activeCount = 0;
+  let mrr = 0;
+  for (const t of tenants) {
+    if (t.status !== 'active') continue;
+    const joined = getTenantDateISO(t);
+    if (joined <= endIso) {
+      activeCount += 1;
+      mrr += t.saasMonthlyFee || fallbackFee;
+    }
+  }
+  return {
+    amount: mrr,
+    paymentCount: activeCount,
+    onlineAmount: mrr,
+    offlineAmount: 0,
+  };
+}
+
 export const SuperAdminScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
+  const { isDark, palette } = useTheme();
   const {
     superAdmin,
     platformBilling,
@@ -43,16 +107,22 @@ export const SuperAdminScreen: React.FC = () => {
     deleteTenant,
     updateSuperAdminConfig,
     updatePlatformBilling,
+    refreshWorkspace,
   } = useCRM();
 
   const [filter, setFilter] = useState<AdminFilter>('all');
   const [query, setQuery] = useState('');
   const [selectedTenantId, setSelectedTenantId] = useState<string | null>(null);
+  const [chartSheetOpen, setChartSheetOpen] = useState(false);
+  const [chartRange, setChartRange] = useState<ChartRange>('7d');
+  const [refreshing, setRefreshing] = useState(false);
+
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [upiIdDraft, setUpiIdDraft] = useState(platformBilling.upiId);
   const [upiPayeeDraft, setUpiPayeeDraft] = useState(platformBilling.payeeName);
   const [waDraft, setWaDraft] = useState(platformBilling.whatsapp);
   const [settingsBusy, setSettingsBusy] = useState(false);
+
   const [addOpen, setAddOpen] = useState(false);
   const [newBizName, setNewBizName] = useState('');
   const [newOwnerName, setNewOwnerName] = useState('');
@@ -62,6 +132,46 @@ export const SuperAdminScreen: React.FC = () => {
   const [newDuration, setNewDuration] = useState<1 | 3 | 6 | 12>(3);
   const [addErr, setAddErr] = useState('');
   const [addBusy, setAddBusy] = useState(false);
+
+  const [notesDraft, setNotesDraft] = useState('');
+  const [platformNameDraft, setPlatformNameDraft] = useState(
+    superAdmin.platformName
+  );
+  const [adminPhoneDraft, setAdminPhoneDraft] = useState(superAdmin.phone);
+
+  const monthlyFee = platformBilling.monthlyPrice || PLATFORM_PRICING.monthlyPrice;
+  const selectedTenant = tenants.find((t) => t.id === selectedTenantId) ?? null;
+
+  const ctaBg = isDark ? '#F5F5F7' : '#111315';
+  const ctaText = isDark ? '#08080A' : '#FFFFFF';
+  const subtleText = isDark
+    ? 'rgba(235, 235, 245, 0.56)'
+    : 'rgba(17, 19, 21, 0.56)';
+  const softFill = isDark
+    ? 'rgba(255, 255, 255, 0.06)'
+    : 'rgba(17, 19, 21, 0.05)';
+  const activeGreen = isDark ? '#30D158' : '#1B7A34';
+  const amberColor = isDark ? '#FFB340' : '#A14200';
+  const dangerColor = isDark ? '#FF453A' : '#D70015';
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await refreshWorkspace();
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const openSettingsSheet = () => {
+    hapticSelection();
+    setPlatformNameDraft(superAdmin.platformName);
+    setAdminPhoneDraft(superAdmin.phone);
+    setUpiIdDraft(platformBilling.upiId);
+    setUpiPayeeDraft(platformBilling.payeeName || superAdmin.platformName);
+    setWaDraft(platformBilling.whatsapp || superAdmin.phone);
+    setSettingsOpen(true);
+  };
 
   const handleAddIsp = async () => {
     setAddErr('');
@@ -96,32 +206,153 @@ export const SuperAdminScreen: React.FC = () => {
     setAddOpen(false);
   };
 
-  const [notesDraft, setNotesDraft] = useState('');
-  const [platformNameDraft, setPlatformNameDraft] = useState(superAdmin.platformName);
-  const [adminPhoneDraft, setAdminPhoneDraft] = useState(superAdmin.phone);
-
-  const selectedTenant = tenants.find((t) => t.id === selectedTenantId) ?? null;
-
   const stats = useMemo(() => {
     let active = 0;
     let trial = 0;
     let pastDue = 0;
     let suspended = 0;
+    let totalSubscribers = 0;
+    let totalBills = 0;
+    let renewingSoon = 0;
+    let mrr = 0;
+    let potentialMrr = 0;
+
     for (const t of tenants) {
-      if (t.status === 'active') active += 1;
-      else if (t.status === 'trial') trial += 1;
-      else if (t.status === 'past_due') pastDue += 1;
-      else suspended += 1;
+      const fee = t.saasMonthlyFee || monthlyFee;
+      totalSubscribers += t.customers.length;
+      totalBills += t.bills.length;
+      if (t.status !== 'suspended') {
+        potentialMrr += fee;
+      }
+      if (t.status === 'active') {
+        active += 1;
+        mrr += fee;
+        if (t.renewalDate) {
+          const daysLeft = diffDaysFromToday(t.renewalDate);
+          if (daysLeft >= 0 && daysLeft <= 7) renewingSoon += 1;
+        }
+      } else if (t.status === 'trial') {
+        trial += 1;
+      } else if (t.status === 'past_due') {
+        pastDue += 1;
+      } else {
+        suspended += 1;
+      }
     }
+
+    const goalMrr = LAUNCH_ISP_GOAL * monthlyFee;
     return {
       total: tenants.length,
       active,
       trial,
       pastDue,
       suspended,
-      mrr: active * 999,
+      renewingSoon,
+      totalSubscribers,
+      totalBills,
+      mrr,
+      potentialMrr,
+      goalMrr,
+      activeRate: percent(active, Math.max(1, tenants.length)),
+      goalPct: percent(active, LAUNCH_ISP_GOAL),
     };
-  }, [tenants]);
+  }, [tenants, monthlyFee]);
+
+  const weeklySeries = useMemo<DailyBarPoint[]>(() => {
+    const out: DailyBarPoint[] = [];
+    for (let offset = -6; offset <= 0; offset += 1) {
+      const iso = addDaysISO(offset);
+      const d = new Date(`${iso}T00:00:00`);
+      const label = d
+        .toLocaleDateString('en-IN', { weekday: 'short' })
+        .slice(0, 3);
+      const fullLabel = d.toLocaleDateString('en-IN', {
+        weekday: 'short',
+        day: 'numeric',
+        month: 'short',
+      });
+      out.push({
+        label,
+        fullLabel,
+        isToday: offset === 0,
+        ...buildTenantMrrPoint(tenants, iso, monthlyFee),
+      });
+    }
+    return out;
+  }, [tenants, monthlyFee]);
+
+  const rangedSeries = useMemo<DailyBarPoint[]>(() => {
+    if (chartRange === '7d') return weeklySeries;
+
+    if (chartRange === '30d') {
+      const out: DailyBarPoint[] = [];
+      for (let offset = -29; offset <= 0; offset += 1) {
+        const iso = addDaysISO(offset);
+        const d = new Date(`${iso}T00:00:00`);
+        const label = d.toLocaleDateString('en-IN', {
+          day: 'numeric',
+          month: 'short',
+        });
+        const fullLabel = d.toLocaleDateString('en-IN', {
+          weekday: 'short',
+          day: 'numeric',
+          month: 'short',
+        });
+        out.push({
+          label,
+          fullLabel,
+          isToday: offset === 0,
+          ...buildTenantMrrPoint(tenants, iso, monthlyFee),
+        });
+      }
+      return out;
+    }
+
+    if (chartRange === '3m') {
+      const out: DailyBarPoint[] = [];
+      for (let w = 11; w >= 0; w -= 1) {
+        const startIso = addDaysISO(-(w * 7 + 6));
+        const endIso = addDaysISO(-(w * 7));
+        const startShort = new Date(`${startIso}T00:00:00`).toLocaleDateString(
+          'en-IN',
+          { day: 'numeric', month: 'short' }
+        );
+        const endShort = new Date(`${endIso}T00:00:00`).toLocaleDateString(
+          'en-IN',
+          { day: 'numeric', month: 'short' }
+        );
+        out.push({
+          label: endShort,
+          fullLabel: `${startShort} – ${endShort}`,
+          isToday: w === 0,
+          ...buildTenantMrrPoint(tenants, endIso, monthlyFee),
+        });
+      }
+      return out;
+    }
+
+    const out: DailyBarPoint[] = [];
+    const now = new Date();
+    for (let m = 11; m >= 0; m -= 1) {
+      const dt = new Date(now.getFullYear(), now.getMonth() - m, 1);
+      const endOfMonth = new Date(dt.getFullYear(), dt.getMonth() + 1, 0);
+      const endIso = `${endOfMonth.getFullYear()}-${String(
+        endOfMonth.getMonth() + 1
+      ).padStart(2, '0')}-${String(endOfMonth.getDate()).padStart(2, '0')}`;
+      const label = dt.toLocaleDateString('en-IN', { month: 'short' });
+      const fullLabel = dt.toLocaleDateString('en-IN', {
+        month: 'long',
+        year: 'numeric',
+      });
+      out.push({
+        label,
+        fullLabel,
+        isToday: m === 0,
+        ...buildTenantMrrPoint(tenants, endIso, monthlyFee),
+      });
+    }
+    return out;
+  }, [chartRange, tenants, monthlyFee, weeklySeries]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -132,6 +363,7 @@ export const SuperAdminScreen: React.FC = () => {
         t.settings.businessName.toLowerCase().includes(q) ||
         t.settings.ownerName.toLowerCase().includes(q) ||
         t.settings.ownerPhone.toLowerCase().includes(q) ||
+        (t.settings.ownerEmail || '').toLowerCase().includes(q) ||
         t.settings.city.toLowerCase().includes(q)
       );
     });
@@ -140,6 +372,7 @@ export const SuperAdminScreen: React.FC = () => {
   const openTenant = (id: string) => {
     const t = tenants.find((x) => x.id === id);
     if (!t) return;
+    hapticSelection();
     setSelectedTenantId(id);
     setNotesDraft(t.adminNotes ?? '');
   };
@@ -167,146 +400,389 @@ export const SuperAdminScreen: React.FC = () => {
     );
   };
 
+  const todayLabel = new Date()
+    .toLocaleDateString('en-IN', {
+      weekday: 'short',
+      day: 'numeric',
+      month: 'short',
+    })
+    .toUpperCase();
+
+  const statusQueue: {
+    key: AdminFilter;
+    label: string;
+    count: number;
+    dot: string;
+    tintColor?: string;
+  }[] = [
+    { key: 'active', label: 'Active', count: stats.active, dot: palette.paidDot },
+    { key: 'trial', label: 'Trial', count: stats.trial, dot: palette.dueDot },
+    {
+      key: 'past_due',
+      label: 'Overdue',
+      count: stats.pastDue,
+      dot: palette.ember,
+      tintColor: stats.pastDue > 0 ? amberColor : undefined,
+    },
+    {
+      key: 'suspended',
+      label: 'Suspended',
+      count: stats.suspended,
+      dot: palette.unpaidDot,
+      tintColor: stats.suspended > 0 ? dangerColor : undefined,
+    },
+  ];
+
+  const getRenewalHint = (t: TenantWorkspace) => {
+    if (t.status === 'suspended') return 'Access paused';
+    const d = t.renewalDate || t.mandate?.nextDebitDate;
+    if (!d) return 'Full access';
+    const days = diffDaysFromToday(d);
+    if (days < 0) return `Overdue ${Math.abs(days)}d`;
+    if (days === 0) return 'Renews today';
+    if (days <= 7) return `Due in ${days}d`;
+    return `Till ${formatFullDate(d)}`;
+  };
+
   return (
-    <View style={styles.outer}>
+    <View style={[styles.outer, { backgroundColor: Platform.OS === 'web' ? '#000000' : palette.bg }]}>
       <View
         style={[
           styles.shell,
           {
+            backgroundColor: palette.bg,
+            borderColor: palette.border,
             paddingTop: Math.max(insets.top, Platform.OS === 'web' ? 12 : 0),
-            paddingBottom: Math.max(insets.bottom, 12),
           },
         ]}
       >
         <ScrollView
-          contentContainerStyle={styles.content}
+          style={{ flex: 1 }}
+          contentContainerStyle={[
+            styles.content,
+            { paddingBottom: Math.max(insets.bottom, 24) + 28 },
+          ]}
           showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={handleRefresh}
+              tintColor={palette.textSecondary}
+              colors={[palette.emerald]}
+            />
+          }
         >
+          {/* Apple-style Personalized Founder Header */}
           <View style={styles.header}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.kicker}>SUPER ADMIN</Text>
-              <Text style={styles.title}>{superAdmin.platformName}</Text>
-              <Text style={styles.subtitle}>
-                ISP Owners · Full Standard Plan access
+              <Text style={[styles.dateKicker, { color: subtleText }]}>
+                {getGreetingPrefix()}  ·  {todayLabel}
+              </Text>
+              <Text
+                style={[styles.brandTitle, { color: palette.text }]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.85}
+              >
+                Naman
               </Text>
             </View>
-            <View style={styles.headerBtns}>
+
+            <View style={styles.headerActions}>
               <TouchableOpacity
                 onPress={() => {
+                  hapticLight();
                   setAddErr('');
                   setAddOpen(true);
                 }}
-                style={styles.addIspBtn}
+                style={[styles.addPillBtn, { backgroundColor: ctaBg }]}
                 activeOpacity={0.8}
+                accessibilityRole="button"
+                accessibilityLabel="Add ISP owner"
               >
-                <Feather name="plus" size={14} color={colors.textInverse} />
-                <Text style={styles.addIspTxt}>Add</Text>
+                <Feather name="plus" size={14} color={ctaText} />
+                <Text style={[styles.addPillTxt, { color: ctaText }]}>Add</Text>
               </TouchableOpacity>
+
+              <TouchableOpacity
+                onPress={openSettingsSheet}
+                style={[
+                  styles.avatarBtn,
+                  {
+                    backgroundColor: palette.surface,
+                    borderColor: palette.borderStrong,
+                  },
+                ]}
+                activeOpacity={0.75}
+                hitSlop={4}
+                accessibilityRole="button"
+                accessibilityLabel="Platform and Renewal UPI Settings"
+              >
+                <Text style={[styles.avatarInitials, { color: palette.text }]}>
+                  NK
+                </Text>
+              </TouchableOpacity>
+
               <TouchableOpacity
                 onPress={() => {
-                  setPlatformNameDraft(superAdmin.platformName);
-                  setAdminPhoneDraft(superAdmin.phone);
-                  setUpiIdDraft(platformBilling.upiId);
-                  setUpiPayeeDraft(platformBilling.payeeName || superAdmin.platformName);
-                  setWaDraft(platformBilling.whatsapp || superAdmin.phone);
-                  setSettingsOpen(true);
+                  hapticSelection();
+                  logout();
                 }}
-                style={styles.iconBtn}
+                style={[
+                  styles.iconCircle,
+                  {
+                    backgroundColor: palette.surface,
+                    borderColor: palette.border,
+                  },
+                ]}
                 activeOpacity={0.75}
+                hitSlop={4}
+                accessibilityRole="button"
+                accessibilityLabel="Sign out"
               >
-                <Feather name="settings" size={16} color={colors.textSecondary} />
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={logout}
-                style={styles.iconBtn}
-                activeOpacity={0.75}
-              >
-                <Feather name="log-out" size={16} color={colors.unpaidText} />
+                <Feather name="log-out" size={15} color={dangerColor} />
               </TouchableOpacity>
             </View>
           </View>
 
-          {/* SaaS KPI Card */}
-          <HairlineCard>
-            <View style={styles.kpiTop}>
-              <View>
-                <Text style={styles.kpiLabel}>Active Monthly Revenue</Text>
-                <Text style={[styles.kpiHero, typography.tabular]}>
-                  {formatCurrency(stats.mrr, '₹')}
-                </Text>
-              </View>
-              <View style={styles.totalPill}>
-                <Text style={[styles.totalPillText, typography.tabular]}>
-                  {stats.total} ISP{stats.total === 1 ? '' : 's'}
-                </Text>
-              </View>
-            </View>
-            <View style={styles.kpiGrid}>
-              <KpiStat label="Active" value={stats.active} color={colors.paidText} />
-              <View style={styles.kpiDiv} />
-              <KpiStat label="7d Trial" value={stats.trial} color={colors.dueText} />
-              <View style={styles.kpiDiv} />
-              <KpiStat
-                label="Suspended"
-                value={stats.suspended + stats.pastDue}
-                color={
-                  stats.suspended + stats.pastDue > 0
-                    ? colors.unpaidText
-                    : colors.textMuted
-                }
-              />
-            </View>
-          </HairlineCard>
+          {/* 1. Signature Hero Spline Card — Live MRR + Scrubbable + Expandable */}
+          <HeroSplineCard
+            title={`${superAdmin.platformName} MRR`}
+            amount={stats.mrr}
+            deltaLabel={`${stats.active}/${stats.total} active`}
+            caption={`${stats.totalSubscribers} end users`}
+            currencySymbol="₹"
+            data={weeklySeries}
+            isDark={isDark}
+            unitSingular="active ISP"
+            unitPlural="active ISPs"
+            emptyScrubLabel="No active ISPs on this day"
+            onPress={() => setChartSheetOpen(true)}
+          />
 
-          {/* Search & Filters */}
-          <View style={styles.searchBox}>
-            <Feather name="search" size={15} color={colors.textMuted} />
-            <TextInput
-              value={query}
-              onChangeText={setQuery}
-              placeholder="Search ISP name, owner, city or phone…"
-              placeholderTextColor={colors.textMuted}
-              style={styles.searchInput}
-            />
-          </View>
+          <RevenueChartSheet
+            visible={chartSheetOpen}
+            onClose={() => setChartSheetOpen(false)}
+            range={chartRange}
+            onChangeRange={setChartRange}
+            data={rangedSeries}
+            currencySymbol="₹"
+            isDark={isDark}
+            mode="snapshot"
+            sheetTitle="Platform MRR"
+            unitSingular="active ISP"
+            unitPlural="active ISPs"
+            emptyScrubLabel="No active ISPs in this period"
+          />
 
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.filterRow}
-          >
-            <PillChip
-              label="All"
-              count={stats.total}
-              active={filter === 'all'}
+          {/* 2. Signature Dual Ambient-Glow Bento Tiles */}
+          <View style={styles.bentoRow}>
+            <WaveStatTile
+              label="Potential MRR"
+              amount={stats.potentialMrr}
+              currencySymbol="₹"
+              sublabel={`${stats.totalBills} bills powered`}
+              data={weeklySeries}
+              isDark={isDark}
               onPress={() => setFilter('all')}
             />
-            <PillChip
-              label="Active"
-              count={stats.active}
-              dotColor={colors.paidDot}
-              active={filter === 'active'}
+            <ArcGaugeTile
+              label="Launch Goal"
+              percentage={stats.goalPct}
+              sublabel={`${stats.active} / ${LAUNCH_ISP_GOAL} ISPs`}
+              isDark={isDark}
               onPress={() => setFilter('active')}
             />
-            <PillChip
-              label="Trial"
-              count={stats.trial}
-              dotColor={colors.dueDot}
-              active={filter === 'trial'}
-              onPress={() => setFilter('trial')}
-            />
-            <PillChip
-              label="Suspended"
-              count={stats.suspended}
-              dotColor={colors.unpaidDot}
-              active={filter === 'suspended'}
-              onPress={() => setFilter('suspended')}
-            />
-          </ScrollView>
+          </View>
 
-          {/* Strictly ISP Owners Directory */}
+          {/* 3. Signature Capsule Goal Track */}
+          <GoalTrackCard
+            label={`${LAUNCH_ISP_GOAL}-ISP target`}
+            current={stats.mrr}
+            target={stats.goalMrr}
+            currencySymbol="₹"
+            isDark={isDark}
+          />
+
+          {/* 4. Compact Interactive Status Queue (tap any tile to filter list) */}
           <View>
-            <SectionLabel title={`ISP Owners (${filtered.length})`} />
+            <SectionLabel
+              title="Portfolio Health"
+              rightText={filter === 'all' ? `${stats.total} total` : 'Show all'}
+              onRightPress={() => {
+                hapticSelection();
+                setFilter('all');
+              }}
+            />
+            <View style={styles.queueGrid}>
+              {statusQueue.map((item) => {
+                const isSelected = filter === item.key;
+                return (
+                  <TouchableOpacity
+                    key={item.key}
+                    onPress={() => {
+                      hapticSelection();
+                      setFilter((prev) => (prev === item.key ? 'all' : item.key));
+                    }}
+                    activeOpacity={0.75}
+                    style={[
+                      styles.queueTile,
+                      {
+                        backgroundColor: isSelected
+                          ? isDark
+                            ? 'rgba(255,255,255,0.09)'
+                            : 'rgba(17,19,21,0.07)'
+                          : palette.surface,
+                        borderColor: isSelected
+                          ? palette.borderStrong
+                          : palette.border,
+                      },
+                    ]}
+                  >
+                    <View style={styles.queueTop}>
+                      <View
+                        style={[styles.queueDot, { backgroundColor: item.dot }]}
+                      />
+                      <Feather
+                        name={isSelected ? 'check' : 'chevron-right'}
+                        size={12}
+                        color={isSelected ? palette.text : subtleText}
+                      />
+                    </View>
+                    <Text
+                      style={[
+                        styles.queueCount,
+                        typography.tabular,
+                        { color: item.tintColor || palette.text },
+                      ]}
+                    >
+                      {item.count}
+                    </Text>
+                    <Text
+                      style={[styles.queueLabel, { color: palette.textSecondary }]}
+                      numberOfLines={1}
+                    >
+                      {item.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </View>
+
+          {/* Subtle Renewal Alert (only when overdue or due in <= 7 days) */}
+          {stats.pastDue > 0 || stats.renewingSoon > 0 ? (
+            <TouchableOpacity
+              onPress={() => {
+                hapticSelection();
+                setFilter(stats.pastDue > 0 ? 'past_due' : 'active');
+              }}
+              activeOpacity={0.78}
+              style={[
+                styles.attentionStrip,
+                {
+                  backgroundColor: isDark
+                    ? 'rgba(255, 159, 10, 0.11)'
+                    : 'rgba(255, 149, 0, 0.10)',
+                  borderColor: isDark
+                    ? 'rgba(255, 159, 10, 0.28)'
+                    : 'rgba(181, 71, 8, 0.22)',
+                },
+              ]}
+            >
+              <Feather name="clock" size={14} color={amberColor} />
+              <Text
+                style={[styles.attentionText, { color: palette.text }]}
+                numberOfLines={1}
+              >
+                {stats.pastDue > 0
+                  ? `${stats.pastDue} overdue ISP${stats.pastDue === 1 ? '' : 's'}`
+                  : ''}
+                {stats.pastDue > 0 && stats.renewingSoon > 0 ? ' · ' : ''}
+                {stats.renewingSoon > 0
+                  ? `${stats.renewingSoon} renewing within 7 days`
+                  : ''}
+              </Text>
+              <Feather name="chevron-right" size={14} color={amberColor} />
+            </TouchableOpacity>
+          ) : null}
+
+          {/* Quick Platform Setup Link */}
+          <TouchableOpacity
+            onPress={openSettingsSheet}
+            activeOpacity={0.76}
+            style={[
+              styles.upiQuickCard,
+              {
+                backgroundColor: palette.surface,
+                borderColor: palette.border,
+              },
+            ]}
+          >
+            <View
+              style={[
+                styles.upiQuickIcon,
+                { backgroundColor: softFill },
+              ]}
+            >
+              <Feather
+                name="maximize"
+                size={15}
+                color={platformBilling.upiId ? activeGreen : amberColor}
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.upiQuickTitle, { color: palette.text }]}>
+                Renewal UPI & QR
+              </Text>
+              <Text
+                style={[styles.upiQuickSub, { color: subtleText }]}
+                numberOfLines={1}
+              >
+                {platformBilling.upiId
+                  ? `${platformBilling.upiId} · ₹${monthlyFee}/mo intro`
+                  : 'Tap to add your UPI ID for renewals'}
+              </Text>
+            </View>
+            <Feather name="chevron-right" size={15} color={subtleText} />
+          </TouchableOpacity>
+
+          {/* Search & ISP Owners Directory */}
+          <View style={{ gap: 10 }}>
+            <SectionLabel
+              title={`ISP Owners (${filtered.length})`}
+              rightText="+ Add ISP"
+              onRightPress={() => {
+                hapticLight();
+                setAddErr('');
+                setAddOpen(true);
+              }}
+            />
+
+            <View
+              style={[
+                styles.searchBox,
+                {
+                  backgroundColor: palette.surface,
+                  borderColor: palette.border,
+                },
+              ]}
+            >
+              <Feather name="search" size={15} color={subtleText} />
+              <TextInput
+                value={query}
+                onChangeText={setQuery}
+                placeholder="Search ISP, owner, email or city…"
+                placeholderTextColor={subtleText}
+                style={[styles.searchInput, { color: palette.text }]}
+              />
+              {query ? (
+                <TouchableOpacity onPress={() => setQuery('')} hitSlop={8}>
+                  <Feather name="x-circle" size={15} color={subtleText} />
+                </TouchableOpacity>
+              ) : null}
+            </View>
+
             {filtered.length === 0 ? (
               <HairlineCard>
                 <EmptyState
@@ -320,16 +796,16 @@ export const SuperAdminScreen: React.FC = () => {
                 {filtered.map((t, idx) => {
                   const statusColor =
                     t.status === 'active'
-                      ? colors.paidText
-                      : t.status === 'trial'
-                      ? colors.dueText
-                      : colors.unpaidText;
+                      ? activeGreen
+                      : t.status === 'trial' || t.status === 'past_due'
+                      ? amberColor
+                      : dangerColor;
                   const statusBg =
                     t.status === 'active'
-                      ? colors.paidBg
-                      : t.status === 'trial'
-                      ? colors.dueBg
-                      : colors.unpaidBg;
+                      ? palette.paidBg
+                      : t.status === 'trial' || t.status === 'past_due'
+                      ? palette.dueBg
+                      : palette.unpaidBg;
 
                   return (
                     <TouchableOpacity
@@ -338,7 +814,10 @@ export const SuperAdminScreen: React.FC = () => {
                       activeOpacity={0.72}
                       style={[
                         styles.tenantRow,
-                        idx < filtered.length - 1 && styles.divider,
+                        idx < filtered.length - 1 && {
+                          borderBottomWidth: StyleSheet.hairlineWidth,
+                          borderBottomColor: palette.border,
+                        },
                       ]}
                     >
                       <BrandMark
@@ -346,30 +825,54 @@ export const SuperAdminScreen: React.FC = () => {
                         logoUri={t.settings.logoUri}
                         brandColor={t.settings.brandColor}
                         size={40}
-                        rounded={7}
+                        rounded={12}
                       />
                       <View style={{ flex: 1, gap: 2 }}>
                         <View style={styles.tenantTop}>
-                          <Text style={styles.tenantName} numberOfLines={1}>
+                          <Text
+                            style={[styles.tenantName, { color: palette.text }]}
+                            numberOfLines={1}
+                          >
                             {t.settings.businessName}
                           </Text>
-                          <View style={[styles.statusBadge, { backgroundColor: statusBg }]}>
-                            <Text style={[styles.statusBadgeText, { color: statusColor }]}>
+                          <View
+                            style={[
+                              styles.statusBadge,
+                              { backgroundColor: statusBg },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.statusBadgeText,
+                                { color: statusColor },
+                              ]}
+                            >
                               {t.status.replace('_', ' ').toUpperCase()}
                             </Text>
                           </View>
                         </View>
-                        <Text style={styles.tenantOwner} numberOfLines={1}>
+                        <Text
+                          style={[
+                            styles.tenantOwner,
+                            { color: palette.textSecondary },
+                          ]}
+                          numberOfLines={1}
+                        >
                           {t.settings.ownerName}
                           {t.settings.city ? ` · ${t.settings.city}` : ''}
                         </Text>
-                        <Text style={[styles.tenantMeta, typography.tabular]}>
-                          {t.mandate.authAmount === 0
-                            ? `Full access · Renews ${formatFullDate(t.mandate.nextDebitDate)}`
-                            : `₹999/mo · Mandate: ${t.mandate.status.replace('_', ' ')} · Next ${formatFullDate(t.mandate.nextDebitDate)}`}
+                        <Text
+                          style={[
+                            styles.tenantMeta,
+                            typography.tabular,
+                            { color: subtleText },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {getRenewalHint(t)} · {t.customers.length} users
                         </Text>
                       </View>
-                      <Feather name="chevron-right" size={16} color={colors.textMuted} />
+                      <Feather name="chevron-right" size={16} color={subtleText} />
                     </TouchableOpacity>
                   );
                 })}
@@ -379,21 +882,37 @@ export const SuperAdminScreen: React.FC = () => {
 
           {/* Compact Platform Audit Feed */}
           <View>
-            <SectionLabel title="Security & Billing Log" />
+            <SectionLabel title="Recent Activity" />
             <HairlineCard padded={false}>
-              {auditLogs.slice(0, 5).map((log, idx) => (
-                <View
-                  key={log.id}
-                  style={[styles.auditRow, idx < Math.min(5, auditLogs.length) - 1 && styles.divider]}
-                >
-                  <Text style={styles.auditText} numberOfLines={1}>
-                    {log.event}
-                  </Text>
-                  <Text style={styles.auditSub}>
-                    {log.actor} · {log.role}
-                  </Text>
-                </View>
-              ))}
+              {auditLogs.length === 0 ? (
+                <Text style={[styles.emptyLine, { color: subtleText }]}>
+                  No platform events recorded yet.
+                </Text>
+              ) : (
+                auditLogs.slice(0, 6).map((log, idx) => (
+                  <View
+                    key={log.id}
+                    style={[
+                      styles.auditRow,
+                      idx < Math.min(6, auditLogs.length) - 1 && {
+                        borderBottomWidth: StyleSheet.hairlineWidth,
+                        borderBottomColor: palette.border,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[styles.auditText, { color: palette.text }]}
+                      numberOfLines={1}
+                    >
+                      {log.event}
+                    </Text>
+                    <Text style={[styles.auditSub, { color: subtleText }]}>
+                      {log.actor} · {formatTimeAgo(log.timestamp)} ·{' '}
+                      {formatExactDateTime(log.timestamp)}
+                    </Text>
+                  </View>
+                ))
+              )}
             </HairlineCard>
           </View>
         </ScrollView>
@@ -413,61 +932,67 @@ export const SuperAdminScreen: React.FC = () => {
                   impersonateTenant(id);
                 }}
                 activeOpacity={0.82}
-                style={styles.openWsBtn}
+                style={[styles.primarySheetBtn, { backgroundColor: ctaBg }]}
               >
-                <Feather name="external-link" size={15} color={colors.textInverse} />
-                <Text style={styles.openWsText}>Open ISP Workspace (Support)</Text>
+                <Feather name="external-link" size={15} color={ctaText} />
+                <Text style={[styles.primarySheetText, { color: ctaText }]}>
+                  Open ISP Workspace
+                </Text>
               </TouchableOpacity>
             }
           >
             <HairlineCard>
-              <Text style={styles.cardCap}>Account Status</Text>
+              <Text style={[styles.cardCap, { color: subtleText }]}>
+                Account Status
+              </Text>
               <View style={styles.chipsRow}>
-                {(['active', 'trial', 'past_due', 'suspended'] as TenantStatus[]).map(
-                  (st) => (
-                    <PillChip
-                      key={st}
-                      label={st.replace('_', ' ')}
-                      active={selectedTenant.status === st}
-                      compact
-                      onPress={() =>
-                        updateTenantAdmin(selectedTenant.id, { status: st })
-                      }
-                    />
-                  )
-                )}
+                {(
+                  ['active', 'trial', 'past_due', 'suspended'] as TenantStatus[]
+                ).map((st) => (
+                  <PillChip
+                    key={st}
+                    label={st.replace('_', ' ')}
+                    active={selectedTenant.status === st}
+                    compact
+                    onPress={() =>
+                      updateTenantAdmin(selectedTenant.id, { status: st })
+                    }
+                  />
+                ))}
               </View>
-              <Text style={styles.helperText}>
+              <Text style={[styles.helperText, { color: subtleText }]}>
                 Suspended ISPs cannot request OTP or sign in until reactivated.
               </Text>
             </HairlineCard>
 
             <HairlineCard padded={false}>
-              <DetailRow label="Plan" value="Standard Intro (₹999 / mo flat)" />
+              <DetailRow
+                label="Plan"
+                value={`Standard Intro (₹${monthlyFee} / mo flat)`}
+                textColor={palette.text}
+                mutedColor={subtleText}
+                borderColor={palette.border}
+              />
               <DetailRow
                 label="Billing"
                 value={
                   selectedTenant.mandate.authAmount === 0
-                    ? 'Paused · Complimentary full access'
+                    ? 'Manual UPI · Full access'
                     : `${selectedTenant.mandate.status.replace('_', ' ').toUpperCase()} (${selectedTenant.mandate.mandateId})`
                 }
+                textColor={palette.text}
+                mutedColor={subtleText}
+                borderColor={palette.border}
               />
-              {selectedTenant.mandate.authAmount > 0 ? (
-                <>
-                  <DetailRow label="₹1 Auth" value="Verified" />
-                  <DetailRow
-                    label="UPI Handle"
-                    value={selectedTenant.mandate.upiHandle || '—'}
-                  />
-                  <DetailRow
-                    label="Trial Ends"
-                    value={formatFullDate(selectedTenant.mandate.trialEndsAt)}
-                  />
-                </>
-              ) : null}
               <DetailRow
                 label="Renewal Date"
-                value={formatFullDate(selectedTenant.mandate.nextDebitDate)}
+                value={formatFullDate(
+                  selectedTenant.renewalDate ||
+                    selectedTenant.mandate.nextDebitDate
+                )}
+                textColor={palette.text}
+                mutedColor={subtleText}
+                borderColor={palette.border}
               />
               <DetailRow
                 label="GST"
@@ -476,37 +1001,50 @@ export const SuperAdminScreen: React.FC = () => {
                     ? `Enabled (${selectedTenant.settings.taxRate}%)`
                     : 'Off'
                 }
+                textColor={palette.text}
+                mutedColor={subtleText}
+                borderColor={palette.border}
               />
               <DetailRow
                 label="Usage"
                 value={`${selectedTenant.customers.length} subscribers · ${selectedTenant.bills.length} bills`}
+                textColor={palette.text}
+                mutedColor={subtleText}
+                borderColor={palette.border}
                 last
               />
             </HairlineCard>
 
             <HairlineCard>
-              <Text style={styles.cardCap}>Mark Payment Received (UPI / QR)</Text>
+              <Text style={[styles.cardCap, { color: subtleText }]}>
+                Mark Payment Received (UPI / QR)
+              </Text>
               <View style={styles.chipsRow}>
                 {PLATFORM_PLAN_TIERS.map((t) => (
                   <PillChip
                     key={t.months}
-                    label={`${t.months}M · ${formatCurrency(t.price, '₹')}${
-                      t.discountPct > 0 ? ` (-${t.discountPct}%)` : ''
-                    }`}
+                    label={`${t.months}M · ${formatCurrency(
+                      platformBilling.planPrices?.[t.months] ?? t.price,
+                      '₹'
+                    )}${t.discountPct > 0 ? ` (-${t.discountPct}%)` : ''}`}
                     compact
                     onPress={() =>
-                      updateTenantAdmin(selectedTenant.id, { addMonths: t.months })
+                      updateTenantAdmin(selectedTenant.id, {
+                        addMonths: t.months,
+                      })
                     }
                   />
                 ))}
               </View>
-              <Text style={styles.helperText}>
-                Extends renewal date automatically and unlocks full access immediately.
+              <Text style={[styles.helperText, { color: subtleText }]}>
+                Extends renewal date automatically and unlocks full access.
               </Text>
             </HairlineCard>
 
             <HairlineCard>
-              <Text style={styles.cardCap}>Grace Period / Manual Adjust</Text>
+              <Text style={[styles.cardCap, { color: subtleText }]}>
+                Grace Period / Manual Adjust
+              </Text>
               <View style={styles.chipsRow}>
                 {[7, 14].map((days) => (
                   <PillChip
@@ -515,7 +1053,10 @@ export const SuperAdminScreen: React.FC = () => {
                     compact
                     onPress={() =>
                       updateTenantAdmin(selectedTenant.id, {
-                        renewalDate: addDaysISO(days, selectedTenant.renewalDate),
+                        renewalDate: addDaysISO(
+                          days,
+                          selectedTenant.renewalDate
+                        ),
                       })
                     }
                   />
@@ -524,14 +1065,24 @@ export const SuperAdminScreen: React.FC = () => {
             </HairlineCard>
 
             <HairlineCard>
-              <Text style={styles.cardCap}>Admin Notes</Text>
+              <Text style={[styles.cardCap, { color: subtleText }]}>
+                Admin Notes
+              </Text>
               <View style={styles.inlineEdit}>
                 <TextInput
                   value={notesDraft}
                   onChangeText={setNotesDraft}
                   placeholder="Internal note…"
-                  placeholderTextColor={colors.textMuted}
-                  style={[styles.input, { flex: 1 }]}
+                  placeholderTextColor={subtleText}
+                  style={[
+                    styles.input,
+                    {
+                      flex: 1,
+                      backgroundColor: palette.surfaceSubtle,
+                      borderColor: palette.border,
+                      color: palette.text,
+                    },
+                  ]}
                 />
                 <TouchableOpacity
                   onPress={() =>
@@ -539,9 +1090,11 @@ export const SuperAdminScreen: React.FC = () => {
                       adminNotes: notesDraft.trim(),
                     })
                   }
-                  style={styles.smallSaveBtn}
+                  style={[styles.smallSaveBtn, { backgroundColor: ctaBg }]}
                 >
-                  <Text style={styles.smallSaveTxt}>Save</Text>
+                  <Text style={[styles.smallSaveTxt, { color: ctaText }]}>
+                    Save
+                  </Text>
                 </TouchableOpacity>
               </View>
             </HairlineCard>
@@ -555,8 +1108,10 @@ export const SuperAdminScreen: React.FC = () => {
               }
               style={styles.deleteBtn}
             >
-              <Feather name="trash-2" size={14} color={colors.unpaidText} />
-              <Text style={styles.deleteBtnText}>Delete ISP account</Text>
+              <Feather name="trash-2" size={14} color={dangerColor} />
+              <Text style={[styles.deleteBtnText, { color: dangerColor }]}>
+                Delete ISP account
+              </Text>
             </TouchableOpacity>
           </SheetModal>
         ) : null}
@@ -571,14 +1126,19 @@ export const SuperAdminScreen: React.FC = () => {
             <TouchableOpacity
               onPress={handleAddIsp}
               disabled={addBusy}
-              style={[styles.openWsBtn, addBusy && { opacity: 0.6 }]}
+              style={[
+                styles.primarySheetBtn,
+                { backgroundColor: ctaBg },
+                addBusy && { opacity: 0.6 },
+              ]}
               activeOpacity={0.82}
             >
-              <Text style={styles.openWsText}>
+              <Text style={[styles.primarySheetText, { color: ctaText }]}>
                 {addBusy
                   ? 'Creating…'
                   : `Activate ISP (${newDuration}M · ${formatCurrency(
-                      getPlatformPlanTier(newDuration).price,
+                      platformBilling.planPrices?.[newDuration] ??
+                        getPlatformPlanTier(newDuration).price,
                       '₹'
                     )})`}
               </Text>
@@ -586,74 +1146,135 @@ export const SuperAdminScreen: React.FC = () => {
           }
         >
           {addErr ? (
-            <View style={{ padding: 10, borderRadius: radius.sm, backgroundColor: colors.unpaidBg }}>
-              <Text style={{ fontSize: 12.5, color: colors.unpaidText, fontWeight: '600' }}>
+            <View
+              style={{
+                padding: 10,
+                borderRadius: radius.sm,
+                backgroundColor: palette.unpaidBg,
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 12.5,
+                  color: dangerColor,
+                  fontWeight: '600',
+                }}
+              >
                 {addErr}
               </Text>
             </View>
           ) : null}
           <View style={styles.field}>
-            <Text style={styles.miniLbl}>ISP / Business Name *</Text>
+            <Text style={[styles.miniLbl, { color: palette.textSecondary }]}>
+              ISP / Business Name *
+            </Text>
             <TextInput
               value={newBizName}
               onChangeText={setNewBizName}
               placeholder="e.g. FastNet Broadband"
-              placeholderTextColor={colors.textMuted}
-              style={styles.input}
+              placeholderTextColor={subtleText}
+              style={[
+                styles.input,
+                {
+                  backgroundColor: palette.surfaceSubtle,
+                  borderColor: palette.border,
+                  color: palette.text,
+                },
+              ]}
             />
           </View>
           <View style={styles.field}>
-            <Text style={styles.miniLbl}>Owner Name *</Text>
+            <Text style={[styles.miniLbl, { color: palette.textSecondary }]}>
+              Owner Name *
+            </Text>
             <TextInput
               value={newOwnerName}
               onChangeText={setNewOwnerName}
               placeholder="Owner full name"
-              placeholderTextColor={colors.textMuted}
-              style={styles.input}
+              placeholderTextColor={subtleText}
+              style={[
+                styles.input,
+                {
+                  backgroundColor: palette.surfaceSubtle,
+                  borderColor: palette.border,
+                  color: palette.text,
+                },
+              ]}
             />
           </View>
           <View style={styles.field}>
-            <Text style={styles.miniLbl}>Owner Email (OTP Login) *</Text>
+            <Text style={[styles.miniLbl, { color: palette.textSecondary }]}>
+              Owner Email (OTP Login) *
+            </Text>
             <TextInput
               value={newOwnerEmail}
               onChangeText={setNewOwnerEmail}
               autoCapitalize="none"
               keyboardType="email-address"
               placeholder="owner@isp.com"
-              placeholderTextColor={colors.textMuted}
-              style={styles.input}
+              placeholderTextColor={subtleText}
+              style={[
+                styles.input,
+                {
+                  backgroundColor: palette.surfaceSubtle,
+                  borderColor: palette.border,
+                  color: palette.text,
+                },
+              ]}
             />
           </View>
           <View style={styles.field}>
-            <Text style={styles.miniLbl}>Owner Mobile *</Text>
+            <Text style={[styles.miniLbl, { color: palette.textSecondary }]}>
+              Owner Mobile *
+            </Text>
             <TextInput
               value={newOwnerPhone}
               onChangeText={setNewOwnerPhone}
               keyboardType="phone-pad"
               placeholder="10-digit mobile number"
-              placeholderTextColor={colors.textMuted}
-              style={[styles.input, typography.tabular]}
+              placeholderTextColor={subtleText}
+              style={[
+                styles.input,
+                typography.tabular,
+                {
+                  backgroundColor: palette.surfaceSubtle,
+                  borderColor: palette.border,
+                  color: palette.text,
+                },
+              ]}
             />
           </View>
           <View style={styles.field}>
-            <Text style={styles.miniLbl}>City (Optional)</Text>
+            <Text style={[styles.miniLbl, { color: palette.textSecondary }]}>
+              City (Optional)
+            </Text>
             <TextInput
               value={newCity}
               onChangeText={setNewCity}
               placeholder="City"
-              placeholderTextColor={colors.textMuted}
-              style={styles.input}
+              placeholderTextColor={subtleText}
+              style={[
+                styles.input,
+                {
+                  backgroundColor: palette.surfaceSubtle,
+                  borderColor: palette.border,
+                  color: palette.text,
+                },
+              ]}
             />
           </View>
           <View style={styles.field}>
-            <Text style={styles.miniLbl}>Prepaid Plan Duration</Text>
+            <Text style={[styles.miniLbl, { color: palette.textSecondary }]}>
+              Prepaid Plan Duration
+            </Text>
             <View style={styles.chipsRow}>
               {PLATFORM_PLAN_TIERS.map((t) => (
                 <PillChip
                   key={t.months}
-                  label={`${t.months}M · ${formatCurrency(t.price, '₹')}${
-                    t.discountPct > 0 ? ` (-${t.discountPct}%)` : ''
-                  }`}
+                  label={`${t.months}M · ${formatCurrency(
+                    platformBilling.planPrices?.[t.months] ?? t.price,
+                    '₹'
+                  )}${t.discountPct > 0 ? ` (-${t.discountPct}%)` : ''}`}
                   compact
                   active={newDuration === t.months}
                   onPress={() => setNewDuration(t.months)}
@@ -663,7 +1284,7 @@ export const SuperAdminScreen: React.FC = () => {
           </View>
         </SheetModal>
 
-        {/* Platform Settings (including YOUR live Renewal UPI QR ID!) */}
+        {/* Platform & Renewal UPI Settings Sheet */}
         <SheetModal
           visible={settingsOpen}
           onClose={() => setSettingsOpen(false)}
@@ -689,10 +1310,14 @@ export const SuperAdminScreen: React.FC = () => {
                 setSettingsBusy(false);
                 if (res.ok) setSettingsOpen(false);
               }}
-              style={[styles.openWsBtn, settingsBusy && { opacity: 0.6 }]}
+              style={[
+                styles.primarySheetBtn,
+                { backgroundColor: ctaBg },
+                settingsBusy && { opacity: 0.6 },
+              ]}
               activeOpacity={0.82}
             >
-              <Text style={styles.openWsText}>
+              <Text style={[styles.primarySheetText, { color: ctaText }]}>
                 {settingsBusy ? 'Saving…' : 'Save Settings'}
               </Text>
             </TouchableOpacity>
@@ -704,13 +1329,17 @@ export const SuperAdminScreen: React.FC = () => {
                 <QrCodeSvg
                   value={buildUpiUri({
                     upiId: upiIdDraft.trim(),
-                    payeeName: upiPayeeDraft.trim() || platformNameDraft.trim() || 'Next 19',
+                    payeeName:
+                      upiPayeeDraft.trim() ||
+                      platformNameDraft.trim() ||
+                      'Next 19',
                     amount: 2699,
                     note: platformNameDraft.trim() || 'Next 19',
                   })}
                   size={132}
+                  bgColor={isDark ? '#F7F7F9' : '#FFFFFF'}
                 />
-                <Text style={{ fontSize: 11.5, color: colors.textMuted }}>
+                <Text style={{ fontSize: 12, color: subtleText }}>
                   Live preview · 3M Popular (₹2,699)
                 </Text>
               </View>
@@ -718,53 +1347,100 @@ export const SuperAdminScreen: React.FC = () => {
           ) : null}
 
           <View style={styles.field}>
-            <Text style={styles.miniLbl}>Your Renewal UPI ID (generates QR automatically)</Text>
+            <Text style={[styles.miniLbl, { color: palette.textSecondary }]}>
+              Renewal UPI ID (generates QR automatically)
+            </Text>
             <TextInput
               value={upiIdDraft}
               onChangeText={setUpiIdDraft}
               autoCapitalize="none"
               autoCorrect={false}
               placeholder="e.g. yourname@okaxis"
-              placeholderTextColor={colors.textMuted}
-              style={styles.input}
+              placeholderTextColor={subtleText}
+              style={[
+                styles.input,
+                {
+                  backgroundColor: palette.surfaceSubtle,
+                  borderColor: palette.border,
+                  color: palette.text,
+                },
+              ]}
             />
           </View>
           <View style={styles.field}>
-            <Text style={styles.miniLbl}>UPI Payee Display Name</Text>
+            <Text style={[styles.miniLbl, { color: palette.textSecondary }]}>
+              UPI Payee Display Name
+            </Text>
             <TextInput
               value={upiPayeeDraft}
               onChangeText={setUpiPayeeDraft}
               placeholder="Next 19"
-              placeholderTextColor={colors.textMuted}
-              style={styles.input}
+              placeholderTextColor={subtleText}
+              style={[
+                styles.input,
+                {
+                  backgroundColor: palette.surfaceSubtle,
+                  borderColor: palette.border,
+                  color: palette.text,
+                },
+              ]}
             />
           </View>
           <View style={styles.field}>
-            <Text style={styles.miniLbl}>WhatsApp Number (for payment screenshots)</Text>
+            <Text style={[styles.miniLbl, { color: palette.textSecondary }]}>
+              WhatsApp Number (for payment screenshots)
+            </Text>
             <TextInput
               value={waDraft}
               onChangeText={setWaDraft}
               keyboardType="phone-pad"
               placeholder="10-digit number"
-              placeholderTextColor={colors.textMuted}
-              style={[styles.input, typography.tabular]}
+              placeholderTextColor={subtleText}
+              style={[
+                styles.input,
+                typography.tabular,
+                {
+                  backgroundColor: palette.surfaceSubtle,
+                  borderColor: palette.border,
+                  color: palette.text,
+                },
+              ]}
             />
           </View>
           <View style={styles.field}>
-            <Text style={styles.miniLbl}>Platform Name</Text>
+            <Text style={[styles.miniLbl, { color: palette.textSecondary }]}>
+              Platform Name
+            </Text>
             <TextInput
               value={platformNameDraft}
               onChangeText={setPlatformNameDraft}
-              style={styles.input}
+              style={[
+                styles.input,
+                {
+                  backgroundColor: palette.surfaceSubtle,
+                  borderColor: palette.border,
+                  color: palette.text,
+                },
+              ]}
             />
           </View>
           <View style={styles.field}>
-            <Text style={styles.miniLbl}>Super Admin Phone (Fallback)</Text>
+            <Text style={[styles.miniLbl, { color: palette.textSecondary }]}>
+              Super Admin Phone (Fallback)
+            </Text>
             <TextInput
               value={adminPhoneDraft}
               onChangeText={setAdminPhoneDraft}
               keyboardType="phone-pad"
-              style={[styles.input, typography.tabular]}
+              style={[
+                styles.input,
+                typography.tabular,
+                {
+                  backgroundColor: palette.surfaceSubtle,
+                  borderColor: palette.border,
+                  color: palette.text,
+                },
+              ]}
             />
           </View>
         </SheetModal>
@@ -773,27 +1449,25 @@ export const SuperAdminScreen: React.FC = () => {
   );
 };
 
-const KpiStat: React.FC<{ label: string; value: number; color: string }> = ({
-  label,
-  value,
-  color,
-}) => (
-  <View style={{ flex: 1, gap: 2 }}>
-    <Text style={styles.kpiStatLabel}>{label}</Text>
-    <Text style={[styles.kpiStatVal, typography.tabular, { color }]}>
-      {value}
-    </Text>
-  </View>
-);
-
-const DetailRow: React.FC<{ label: string; value: string; last?: boolean }> = ({
-  label,
-  value,
-  last,
-}) => (
-  <View style={[styles.dRow, !last && styles.divider]}>
-    <Text style={styles.dKey}>{label}</Text>
-    <Text style={styles.dVal} numberOfLines={2}>
+const DetailRow: React.FC<{
+  label: string;
+  value: string;
+  textColor: string;
+  mutedColor: string;
+  borderColor: string;
+  last?: boolean;
+}> = ({ label, value, textColor, mutedColor, borderColor, last }) => (
+  <View
+    style={[
+      styles.dRow,
+      !last && {
+        borderBottomWidth: StyleSheet.hairlineWidth,
+        borderBottomColor: borderColor,
+      },
+    ]}
+  >
+    <Text style={[styles.dKey, { color: mutedColor }]}>{label}</Text>
+    <Text style={[styles.dVal, { color: textColor }]} numberOfLines={2}>
       {value}
     </Text>
   </View>
@@ -802,151 +1476,168 @@ const DetailRow: React.FC<{ label: string; value: string; last?: boolean }> = ({
 const styles = StyleSheet.create({
   outer: {
     flex: 1,
-    backgroundColor: Platform.OS === 'web' ? '#000000' : colors.bg,
     alignItems: 'center',
   },
   shell: {
     flex: 1,
     width: '100%',
     maxWidth: 520,
-    backgroundColor: colors.bg,
     ...(Platform.OS === 'web'
       ? {
           borderLeftWidth: 1,
           borderRightWidth: 1,
-          borderColor: colors.border,
         }
       : {}),
   },
   content: {
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.md,
-    paddingBottom: 40,
-    gap: spacing.lg,
+    gap: 14,
   },
   header: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
+    alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
+    paddingBottom: 2,
   },
-  kicker: {
+  dateKicker: {
     fontSize: 10.5,
-    fontWeight: '700',
+    fontWeight: '600',
     letterSpacing: 0.9,
-    color: colors.accent,
   },
-  title: {
-    fontSize: 24,
+  brandTitle: {
+    fontSize: 28,
     fontWeight: '700',
-    color: colors.text,
-    letterSpacing: -0.6,
+    letterSpacing: -0.8,
     marginTop: 1,
   },
-  subtitle: {
-    fontSize: 12.5,
-    color: colors.textMuted,
-  },
-  headerBtns: {
+  headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    marginTop: 4,
   },
-  addIspBtn: {
+  addPillBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
     height: 36,
     paddingHorizontal: 13,
     borderRadius: radius.pill,
-    backgroundColor: colors.text,
   },
-  addIspTxt: {
+  addPillTxt: {
     fontSize: 13,
     fontWeight: '600',
-    color: colors.textInverse,
   },
-  iconBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: radius.pill,
-    backgroundColor: colors.surface,
+  avatarBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
     borderWidth: 1,
-    borderColor: colors.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  kpiTop: {
+  avatarInitials: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    letterSpacing: 0.3,
+  },
+  iconCircle: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  bentoRow: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    marginBottom: 14,
+    gap: 12,
   },
-  kpiLabel: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: colors.textMuted,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
+  queueGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 9,
   },
-  kpiHero: {
-    fontSize: 28,
-    fontWeight: '700',
-    color: colors.text,
-    letterSpacing: -0.7,
-    marginTop: 2,
+  queueTile: {
+    flexBasis: '22%',
+    flexGrow: 1,
+    minWidth: 74,
+    borderRadius: radius.lg,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 12,
+    gap: 4,
   },
-  totalPill: {
-    backgroundColor: colors.accentSoft,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: radius.pill,
-  },
-  totalPillText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: colors.accent,
-  },
-  kpiGrid: {
+  queueTop: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingTop: 12,
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
+    justifyContent: 'space-between',
+    marginBottom: 4,
   },
-  kpiDiv: {
-    width: 1,
-    height: 26,
-    backgroundColor: colors.border,
-    marginHorizontal: 12,
+  queueDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
   },
-  kpiStatLabel: {
-    fontSize: 11,
-    color: colors.textMuted,
-  },
-  kpiStatVal: {
-    fontSize: 17,
+  queueCount: {
+    fontSize: 21,
     fontWeight: '700',
+    letterSpacing: -0.5,
+  },
+  queueLabel: {
+    fontSize: 11.5,
+    fontWeight: '500',
+  },
+  attentionStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  attentionText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  upiQuickCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: radius.lg,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  upiQuickIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  upiQuickTitle: {
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  upiQuickSub: {
+    fontSize: 12,
+    marginTop: 1,
   },
   searchBox: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    height: 40,
-    paddingHorizontal: 12,
+    height: 42,
+    paddingHorizontal: 13,
     borderRadius: radius.md,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   searchInput: {
     flex: 1,
-    fontSize: 13.5,
-    color: colors.text,
-  },
-  filterRow: {
-    gap: 7,
+    fontSize: 14,
   },
   tenantRow: {
     flexDirection: 'row',
@@ -955,59 +1646,54 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingVertical: 13,
   },
-  divider: {
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-  },
   tenantTop: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
   },
   tenantName: {
-    fontSize: 14.5,
-    fontWeight: '700',
-    color: colors.text,
+    fontSize: 15,
+    fontWeight: '600',
     flexShrink: 1,
   },
   statusBadge: {
     paddingHorizontal: 6,
-    paddingVertical: 1.5,
+    paddingVertical: 2,
     borderRadius: radius.xs,
   },
   statusBadgeText: {
-    fontSize: 9.5,
+    fontSize: 10,
     fontWeight: '700',
-    letterSpacing: 0.4,
+    letterSpacing: 0.35,
   },
   tenantOwner: {
     fontSize: 12.5,
-    color: colors.textSecondary,
   },
   tenantMeta: {
-    fontSize: 11,
-    color: colors.textMuted,
+    fontSize: 11.5,
   },
   auditRow: {
     paddingHorizontal: spacing.lg,
-    paddingVertical: 10,
-    gap: 1,
+    paddingVertical: 11,
+    gap: 2,
   },
   auditText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: '600',
-    color: colors.text,
   },
   auditSub: {
-    fontSize: 11,
-    color: colors.textMuted,
+    fontSize: 11.5,
+  },
+  emptyLine: {
+    padding: spacing.lg,
+    fontSize: 13,
+    textAlign: 'center',
   },
   cardCap: {
     fontSize: 11.5,
     fontWeight: '600',
     textTransform: 'uppercase',
     letterSpacing: 0.4,
-    color: colors.textMuted,
     marginBottom: 9,
   },
   chipsRow: {
@@ -1016,44 +1702,37 @@ const styles = StyleSheet.create({
     gap: 7,
   },
   helperText: {
-    fontSize: 11.5,
-    color: colors.textMuted,
+    fontSize: 12,
     marginTop: 8,
   },
   inlineEdit: {
     flexDirection: 'row',
-    alignItems: 'flex-end',
+    alignItems: 'center',
     gap: 8,
   },
   field: {
-    gap: 5,
+    gap: 6,
   },
   miniLbl: {
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: '600',
-    color: colors.textSecondary,
   },
   input: {
-    height: 40,
-    backgroundColor: colors.surfaceSubtle,
-    borderWidth: 1,
-    borderColor: colors.border,
+    height: 44,
+    borderWidth: StyleSheet.hairlineWidth,
     borderRadius: radius.md,
-    paddingHorizontal: 11,
-    fontSize: 13.5,
-    color: colors.text,
+    paddingHorizontal: 13,
+    fontSize: 14,
   },
   smallSaveBtn: {
-    height: 40,
-    paddingHorizontal: 14,
+    height: 44,
+    paddingHorizontal: 16,
     borderRadius: radius.md,
-    backgroundColor: colors.text,
     alignItems: 'center',
     justifyContent: 'center',
   },
   smallSaveTxt: {
-    color: colors.textInverse,
-    fontSize: 13,
+    fontSize: 13.5,
     fontWeight: '600',
   },
   dRow: {
@@ -1061,44 +1740,42 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 14,
     paddingHorizontal: spacing.lg,
-    paddingVertical: 10,
+    paddingVertical: 11,
   },
   dKey: {
-    fontSize: 12.5,
-    color: colors.textMuted,
-    minWidth: 94,
+    fontSize: 13,
+    minWidth: 96,
   },
   dVal: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: '600',
-    color: colors.text,
     flex: 1,
     textAlign: 'right',
   },
-  openWsBtn: {
+  primarySheetBtn: {
+    minHeight: 50,
+    borderRadius: radius.pill,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    height: 46,
-    borderRadius: radius.md,
-    backgroundColor: colors.accent,
+    paddingHorizontal: 20,
   },
-  openWsText: {
-    color: colors.textInverse,
-    fontSize: 14.5,
+  primarySheetText: {
+    fontSize: 15.5,
     fontWeight: '600',
+    letterSpacing: -0.2,
   },
   deleteBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
+    minHeight: 44,
     paddingVertical: 10,
   },
   deleteBtnText: {
-    fontSize: 13,
+    fontSize: 13.5,
     fontWeight: '600',
-    color: colors.unpaidText,
   },
 });

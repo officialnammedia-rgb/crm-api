@@ -682,6 +682,9 @@ export const HeroSplineCard: React.FC<{
   data: DailyBarPoint[];
   isDark?: boolean;
   onPress?: () => void;
+  unitSingular?: string;
+  unitPlural?: string;
+  emptyScrubLabel?: string;
 }> = ({
   title,
   amount,
@@ -691,6 +694,9 @@ export const HeroSplineCard: React.FC<{
   data,
   isDark = true,
   onPress,
+  unitSingular = 'payment',
+  unitPlural = 'payments',
+  emptyScrubLabel = 'No payments on this day',
 }) => {
   const [scrub, setScrub] = useState<ScrubSelection | null>(null);
   const scrubbingRef = useRef(false);
@@ -792,8 +798,10 @@ export const HeroSplineCard: React.FC<{
           {scrub ? (
             <Text style={{ color: isDark ? '#F4A2D0' : '#A8387A', fontWeight: '600' }}>
               {scrub.point.paymentCount
-                ? `${scrub.point.paymentCount} payment${scrub.point.paymentCount === 1 ? '' : 's'} on this day`
-                : 'No payments on this day'}
+                ? `${scrub.point.paymentCount} ${
+                    scrub.point.paymentCount === 1 ? unitSingular : unitPlural
+                  } on this day`
+                : emptyScrubLabel}
             </Text>
           ) : (
             <>
@@ -840,6 +848,11 @@ export const RevenueChartSheet: React.FC<{
   data: DailyBarPoint[];
   currencySymbol: string;
   isDark?: boolean;
+  mode?: 'flow' | 'snapshot';
+  sheetTitle?: string;
+  unitSingular?: string;
+  unitPlural?: string;
+  emptyScrubLabel?: string;
 }> = ({
   visible,
   onClose,
@@ -848,6 +861,11 @@ export const RevenueChartSheet: React.FC<{
   data,
   currencySymbol,
   isDark = true,
+  mode = 'flow',
+  sheetTitle = 'Revenue',
+  unitSingular = 'payment',
+  unitPlural = 'payments',
+  emptyScrubLabel = 'No payments collected in this period',
 }) => {
   const insets = useSafeAreaInsets();
   const [scrub, setScrub] = useState<ScrubSelection | null>(null);
@@ -897,21 +915,41 @@ export const RevenueChartSheet: React.FC<{
     ]).start(() => onClose());
   };
 
-  const total = useMemo(() => data.reduce((sum, d) => sum + d.amount, 0), [data]);
+  const isSnapshot = mode === 'snapshot';
+  const latestPoint = data.length > 0 ? data[data.length - 1] : undefined;
+  const total = useMemo(
+    () =>
+      isSnapshot
+        ? latestPoint?.amount ?? 0
+        : data.reduce((sum, d) => sum + d.amount, 0),
+    [data, isSnapshot, latestPoint]
+  );
   const totalPayments = useMemo(
-    () => data.reduce((sum, d) => sum + (d.paymentCount ?? 0), 0),
-    [data]
+    () =>
+      isSnapshot
+        ? latestPoint?.paymentCount ?? 0
+        : data.reduce((sum, d) => sum + (d.paymentCount ?? 0), 0),
+    [data, isSnapshot, latestPoint]
   );
   const totalOnline = useMemo(
-    () => data.reduce((sum, d) => sum + (d.onlineAmount ?? 0), 0),
-    [data]
+    () =>
+      isSnapshot
+        ? latestPoint?.onlineAmount ?? 0
+        : data.reduce((sum, d) => sum + (d.onlineAmount ?? 0), 0),
+    [data, isSnapshot, latestPoint]
   );
   const totalOffline = useMemo(
-    () => data.reduce((sum, d) => sum + (d.offlineAmount ?? 0), 0),
-    [data]
+    () =>
+      isSnapshot
+        ? latestPoint?.offlineAmount ?? 0
+        : data.reduce((sum, d) => sum + (d.offlineAmount ?? 0), 0),
+    [data, isSnapshot, latestPoint]
   );
   const animatedTotal = useCountUp(total, 520);
-  const avg = data.length > 0 ? Math.round(total / data.length) : 0;
+  const avg =
+    data.length > 0
+      ? Math.round(data.reduce((sum, d) => sum + d.amount, 0) / data.length)
+      : 0;
   const animatedAvg = useCountUp(avg, 520);
   const peak = useMemo(() => {
     if (data.length === 0) return { label: '—', fullLabel: '—', amount: 0 };
@@ -933,15 +971,20 @@ export const RevenueChartSheet: React.FC<{
       ? 'Last 3 months'
       : 'Last 12 months';
 
-  const breakdownLine =
-    activeCount > 0
-      ? `${activeCount} payment${activeCount === 1 ? '' : 's'} · Cash ${formatCurrency(
-          activeOffline,
-          currencySymbol
-        )} · Online ${formatCurrency(activeOnline, currencySymbol)}`
+  const breakdownLine = isSnapshot
+    ? activeCount > 0
+      ? `${activeCount} ${activeCount === 1 ? unitSingular : unitPlural} · Monthly recurring`
       : scrub
-      ? 'No payments collected in this period'
-      : 'No payments recorded yet';
+      ? emptyScrubLabel
+      : `No ${unitPlural} recorded yet`
+    : activeCount > 0
+    ? `${activeCount} ${activeCount === 1 ? unitSingular : unitPlural} · Cash ${formatCurrency(
+        activeOffline,
+        currencySymbol
+      )} · Online ${formatCurrency(activeOnline, currencySymbol)}`
+    : scrub
+    ? emptyScrubLabel
+    : `No ${unitPlural} recorded yet`;
 
   return (
     <Modal
@@ -1013,7 +1056,7 @@ export const RevenueChartSheet: React.FC<{
             <View style={styles.fsHeader}>
               <View style={{ flex: 1 }}>
                 <Text style={[styles.fsTitle, { color: isDark ? '#FFFFFF' : '#111315' }]}>
-                  Revenue
+                  {sheetTitle}
                 </Text>
                 <Text
                   style={[
