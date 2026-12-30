@@ -32,12 +32,13 @@ export const SubscriptionMandateModal: React.FC<{
   const savings = Math.max(0, tier.regularPrice - amount);
   const isGrace = billingState.mode === 'grace_readonly';
   const hasUpi = Boolean(platformBilling.upiId);
+  const appName = platformBilling.platformName || 'Next 19';
   const upiUri = hasUpi
     ? buildUpiUri({
         upiId: platformBilling.upiId,
-        payeeName: platformBilling.payeeName || 'Next 19',
+        payeeName: platformBilling.payeeName || appName,
         amount,
-        note: `${settings.businessName} ${months}M`,
+        note: appName,
       })
     : '';
 

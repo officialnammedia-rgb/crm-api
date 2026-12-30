@@ -706,7 +706,7 @@ export const SuperAdminScreen: React.FC = () => {
                     upiId: upiIdDraft.trim(),
                     payeeName: upiPayeeDraft.trim() || platformNameDraft.trim() || 'Next 19',
                     amount: 2699,
-                    note: 'Next 19 3M Plan',
+                    note: platformNameDraft.trim() || 'Next 19',
                   })}
                   size={132}
                 />
