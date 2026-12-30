@@ -709,7 +709,6 @@ export const SuperAdminScreen: React.FC = () => {
                     note: 'Next 19 3M Plan',
                   })}
                   size={132}
-                  color={colors.text}
                 />
                 <Text style={{ fontSize: 11.5, color: colors.textMuted }}>
                   Live preview · 3M Popular (₹2,699)

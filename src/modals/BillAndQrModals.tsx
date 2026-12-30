@@ -179,7 +179,7 @@ export const PaymentQrModal: React.FC<{
       }
     >
       <View style={styles.qrCenter}>
-        <QrCodeSvg value={upiUri} size={196} color={colors.text} />
+        <QrCodeSvg value={upiUri} size={196} />
         <Text style={[styles.qrAmount, typography.tabular]}>
           {formatCurrency(customer.monthlyAmount, settings.currencySymbol)}
         </Text>

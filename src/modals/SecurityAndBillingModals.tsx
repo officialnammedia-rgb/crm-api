@@ -131,7 +131,7 @@ export const SubscriptionMandateModal: React.FC<{
       {hasUpi ? (
         <HairlineCard>
           <View style={{ alignItems: 'center', gap: 10, paddingVertical: 6 }}>
-            <QrCodeSvg value={upiUri} size={172} color={colors.text} />
+            <QrCodeSvg value={upiUri} size={172} />
             <Text style={[styles.rowTitle, typography.tabular]}>
               {formatCurrency(amount, '₹')} · {platformBilling.upiId}
             </Text>

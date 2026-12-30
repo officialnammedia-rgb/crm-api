@@ -14,7 +14,7 @@ interface QrCodeSvgProps {
 export const QrCodeSvg: React.FC<QrCodeSvgProps> = ({
   value,
   size = 188,
-  color = colors.text,
+  color = '#111315',
   bgColor = '#FFFFFF',
 }) => {
   const { modules, moduleCount } = useMemo(() => {
