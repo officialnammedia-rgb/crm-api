@@ -28,7 +28,7 @@ export const BRAND_SWATCHES: { name: string; hex: string }[] = [
 /** Single, unified SaaS plan pricing — every ISP gets every feature. */
 export const PLATFORM_PRICING = {
   planName: 'Standard Plan',
-  monthlyPrice: 2500,
+  monthlyPrice: 999,
   currencySymbol: '₹',
   trialDays: 7,
   mandateAuthAmount: 1, // ₹1 refundable e-Mandate / UPI Autopay verification
@@ -264,10 +264,10 @@ export interface MandateRecord {
   authAmount: number; // ₹1
   authPaidAt?: string; // ISO
   upiHandle?: string; // e.g. skyline@okaxis
-  recurringAmount: number; // ₹2,500
+  recurringAmount: number; // ₹999
   trialStartsAt: string; // YYYY-MM-DD
   trialEndsAt: string; // YYYY-MM-DD (7 days after auth)
-  nextDebitDate: string; // YYYY-MM-DD (first ₹2,500 auto-debit after trial)
+  nextDebitDate: string; // YYYY-MM-DD (first ₹999 auto-debit after trial)
   lastDebitAt?: string;
   lastDebitAmount?: number;
   autoDebitEnabled: boolean;
@@ -352,7 +352,7 @@ export interface TenantWorkspace {
   createdAt: string;
   status: TenantStatus;
   mandate: MandateRecord;
-  saasMonthlyFee: number; // Always ₹2,500 standard plan
+  saasMonthlyFee: number; // Always ₹999 flat introductory plan
   renewalDate: string;
   adminNotes?: string;
   settings: CRMSettings;

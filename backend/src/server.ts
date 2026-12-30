@@ -647,7 +647,7 @@ app.get('/terms', async (_req, reply) => {
        <p>${config.platformName} provides white-label billing, customer management, receipt generation, and field collector tracking software for Internet Service Providers (ISPs).</p>
        <h2>2. Subscription, Billing &amp; 7-Day Grace Period</h2>
        <ul>
-         <li>Standard plan pricing is <strong>₹${config.standardMonthlyPrice}/month</strong> (commonly billed quarterly or monthly upfront via UPI/QR or approved payment methods).</li>
+         <li>Standard plan pricing is a flat introductory rate of <strong>₹${config.standardMonthlyPrice}/month</strong> (commonly billed quarterly or monthly upfront via UPI/QR or approved payment methods).</li>
          <li>If a subscription passes its renewal date, the workspace enters a <strong>7-day read-only grace period</strong>. During this window, you and your collectors can still view customers and past bills, but cannot create, update, or mark payments.</li>
          <li>If still unpaid after 7 days, the workspace is locked until renewed. <strong>We do not delete your data immediately</strong> — records remain safely archived for at least 90 days so you can reactivate anytime without losing history.</li>
        </ul>

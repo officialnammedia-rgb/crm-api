@@ -355,7 +355,7 @@ export const SuperAdminScreen: React.FC = () => {
                         <Text style={[styles.tenantMeta, typography.tabular]}>
                           {t.mandate.authAmount === 0
                             ? `Full access · Renews ${formatFullDate(t.mandate.nextDebitDate)}`
-                            : `₹2,500/mo · Mandate: ${t.mandate.status.replace('_', ' ')} · Next ${formatFullDate(t.mandate.nextDebitDate)}`}
+                            : `₹999/mo · Mandate: ${t.mandate.status.replace('_', ' ')} · Next ${formatFullDate(t.mandate.nextDebitDate)}`}
                         </Text>
                       </View>
                       <Feather name="chevron-right" size={16} color={colors.textMuted} />
@@ -432,7 +432,7 @@ export const SuperAdminScreen: React.FC = () => {
             </HairlineCard>
 
             <HairlineCard padded={false}>
-              <DetailRow label="Plan" value="Standard (₹2,500 / mo)" />
+              <DetailRow label="Plan" value="Standard Intro (₹999 / mo flat)" />
               <DetailRow
                 label="Billing"
                 value={

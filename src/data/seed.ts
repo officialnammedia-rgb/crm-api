@@ -721,7 +721,7 @@ export function createSeedAuditLogs(): AuditLogEntry[] {
       timestamp: hrs(24 * 9),
       actor: 'Razorpay Autopay',
       role: 'system',
-      event: 'Automated ₹2,500 monthly debit succeeded for Skyline Fiber',
+      event: 'Automated ₹999 monthly debit succeeded for Skyline Fiber',
       tenantId: 'tenant-demo-skyline',
     },
   ];

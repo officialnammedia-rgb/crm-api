@@ -79,8 +79,8 @@ export const config = {
   razorpayPlanId: process.env.RAZORPAY_PLAN_ID || '',
   razorpayWebhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET || '',
 
-  // Standard single plan pricing (used once paymentsEnabled is turned on)
-  standardMonthlyPrice: 2500,
+  // Standard single plan pricing (flat introductory rate)
+  standardMonthlyPrice: 999,
   trialDays: 7,
   mandateAuthAmount: 1,
 };

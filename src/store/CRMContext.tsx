@@ -1125,7 +1125,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
         maskPhone(session?.phone ?? ''),
         activeTenant.id
       );
-      showToast(enabled ? '₹2,500 autopay enabled' : 'Autopay paused');
+      showToast(enabled ? '₹999 autopay enabled' : 'Autopay paused');
     },
     [activeTenant.id, appendAudit, session, showToast, updateTenant]
   );

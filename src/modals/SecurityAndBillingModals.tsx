@@ -56,7 +56,7 @@ export const SubscriptionMandateModal: React.FC<{
       visible={visible}
       onClose={onClose}
       title={isGrace ? 'Renew Subscription' : 'Plan & Access'}
-      subtitle={`${PLATFORM_PRICING.planName} · ₹${platformBilling.monthlyPrice || 2500} / month`}
+      subtitle={`${PLATFORM_PRICING.planName} · ₹${platformBilling.monthlyPrice || 999}/mo flat intro rate`}
     >
       <HairlineCard>
         <View style={styles.topRow}>
