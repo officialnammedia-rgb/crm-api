@@ -269,6 +269,17 @@ export const api = {
 
   deleteAdminTenant: (tenantId: string) =>
     apiRequest(`/v1/admin/tenants/${tenantId}`, { method: 'DELETE' }),
+
+  updatePlatformSettings: (payload: {
+    platformName?: string;
+    upiId?: string;
+    upiPayeeName?: string;
+    whatsapp?: string;
+  }) =>
+    apiRequest<{ ok: boolean; platformBilling: any }>(
+      '/v1/admin/platform-settings',
+      { method: 'PATCH', body: payload }
+    ),
 };
 
 export { SECURE_JWT_KEY };

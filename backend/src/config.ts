@@ -79,8 +79,14 @@ export const config = {
   razorpayPlanId: process.env.RAZORPAY_PLAN_ID || '',
   razorpayWebhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET || '',
 
-  // Standard single plan pricing (flat introductory rate)
+  // Standard single plan pricing (flat introductory rate + multi-month discounts)
   standardMonthlyPrice: 999,
+  planPrices: {
+    1: 999,
+    3: 2699,   // ~10% off (₹900/mo, Popular)
+    6: 5099,   // ~15% off (₹850/mo)
+    12: 9590,  // 20% off (₹799/mo, Best Value)
+  } as Record<1 | 3 | 6 | 12, number>,
   trialDays: 7,
   mandateAuthAmount: 1,
 };

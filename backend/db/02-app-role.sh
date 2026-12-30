@@ -53,6 +53,7 @@ SELECT format(
 
 -- Append-only audit logs: API may INSERT and SELECT, NEVER UPDATE or DELETE
 SELECT format('GRANT SELECT, INSERT ON public.audit_logs TO %I', :'api_user')\gexec
+SELECT format('GRANT SELECT, INSERT, UPDATE ON public.platform_settings TO %I', :'api_user')\gexec
 
 -- Allow calling helper functions
 SELECT format(

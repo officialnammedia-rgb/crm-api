@@ -26,10 +26,28 @@ for i in $(seq 1 20); do
   sleep 2
 done
 
-echo ">> Ensuring safe idempotent indexes exist..."
-docker compose exec -T postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 \
-  -c "CREATE INDEX IF NOT EXISTS idx_bills_tenant_customer_date ON public.bills (tenant_id, customer_id, issued_date DESC, issued_at DESC);" \
-  -c "CREATE INDEX IF NOT EXISTS idx_audit_tenant_actor ON public.audit_logs (tenant_id, actor, created_at DESC);" >/dev/null || echo "NOTE: Index check skipped."
+echo ">> Ensuring safe idempotent indexes & platform_settings table exist..."
+API_DB_USER="$(grep -E '^API_DB_USER=' .env | head -n1 | cut -d= -f2- | tr -d '"' | tr -d "'" | tr -d '\r')"
+API_DB_USER="${API_DB_USER:-api_user}"
+docker compose exec -T postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 <<EOSQL >/dev/null || echo "NOTE: Migration check skipped."
+CREATE INDEX IF NOT EXISTS idx_bills_tenant_customer_date ON public.bills (tenant_id, customer_id, issued_date DESC, issued_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_tenant_actor ON public.audit_logs (tenant_id, actor, created_at DESC);
+CREATE TABLE IF NOT EXISTS public.platform_settings (
+  id integer PRIMARY KEY CHECK (id = 1),
+  platform_name text NOT NULL DEFAULT 'Next 19',
+  upi_id text NOT NULL DEFAULT '',
+  upi_payee_name text NOT NULL DEFAULT 'Next 19',
+  whatsapp_number text NOT NULL DEFAULT '',
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE public.platform_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.platform_settings FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS platform_settings_select_all ON public.platform_settings;
+CREATE POLICY platform_settings_select_all ON public.platform_settings FOR SELECT USING (true);
+DROP POLICY IF EXISTS platform_settings_admin_write ON public.platform_settings;
+CREATE POLICY platform_settings_admin_write ON public.platform_settings FOR ALL USING (public.is_superadmin() OR public.is_system()) WITH CHECK (public.is_superadmin() OR public.is_system());
+GRANT SELECT, INSERT, UPDATE ON public.platform_settings TO ${API_DB_USER};
+EOSQL
 
 echo ">> Container status:"
 docker compose ps

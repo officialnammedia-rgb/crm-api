@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Linking, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useCRM } from '../store/CRMContext';
-import { PLATFORM_PRICING } from '../types/crm';
+import { getPlatformPlanTier, PLATFORM_PLAN_TIERS, PLATFORM_PRICING } from '../types/crm';
 import { colors, radius, spacing, typography } from '../theme/tokens';
 import {
   formatExactDateTime,
@@ -27,7 +27,9 @@ export const SubscriptionMandateModal: React.FC<{
   const { activeTenant, settings, billingState, platformBilling } = useCRM();
   const [months, setMonths] = useState<1 | 3 | 6 | 12>(3);
 
-  const amount = months * (platformBilling.monthlyPrice || PLATFORM_PRICING.monthlyPrice);
+  const tier = getPlatformPlanTier(months);
+  const amount = platformBilling.planPrices?.[months] ?? tier.price;
+  const savings = Math.max(0, tier.regularPrice - amount);
   const isGrace = billingState.mode === 'grace_readonly';
   const hasUpi = Boolean(platformBilling.upiId);
   const upiUri = hasUpi
@@ -44,7 +46,7 @@ export const SubscriptionMandateModal: React.FC<{
   };
 
   const handleSendScreenshot = () => {
-    const msg = `Hi! I have paid ${formatCurrency(amount, '₹')} for *${settings.businessName}* (${settings.ownerEmail || settings.ownerPhone}) — *${months} Month${months === 1 ? '' : 's'}* subscription renewal. Sharing screenshot here.`;
+    const msg = `Hi! I have paid ${formatCurrency(amount, '₹')} for *${settings.businessName}* (${settings.ownerEmail || settings.ownerPhone}) — *${months} Month${months === 1 ? '' : 's'}* subscription${tier.discountPct > 0 ? ` (${tier.discountPct}% off)` : ''}. Sharing screenshot here.`;
     openWhatsAppChat(platformBilling.whatsapp, msg, '91');
   };
 
@@ -56,16 +58,39 @@ export const SubscriptionMandateModal: React.FC<{
       visible={visible}
       onClose={onClose}
       title={isGrace ? 'Renew Subscription' : 'Plan & Access'}
-      subtitle={`${PLATFORM_PRICING.planName} · ₹${platformBilling.monthlyPrice || 999}/mo flat intro rate`}
+      subtitle={`${PLATFORM_PRICING.planName} · ₹999/mo intro · up to 20% off`}
     >
       <HairlineCard>
         <View style={styles.topRow}>
           <View>
-            <Text style={styles.microLabel}>Single Standard Plan</Text>
-            <Text style={[styles.heroPrice, typography.tabular]}>
-              {formatCurrency(amount, '₹')}
-              <Text style={styles.heroUnit}> / {months}M</Text>
+            <Text style={styles.microLabel}>
+              {tier.badge ? `${tier.badge} · ` : ''}₹{tier.monthlyEquivalent}/mo effective
             </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
+              <Text style={[styles.heroPrice, typography.tabular]}>
+                {formatCurrency(amount, '₹')}
+                <Text style={styles.heroUnit}> / {months}M</Text>
+              </Text>
+              {savings > 0 ? (
+                <Text
+                  style={[
+                    typography.tabular,
+                    {
+                      fontSize: 13,
+                      color: colors.textMuted,
+                      textDecorationLine: 'line-through',
+                    },
+                  ]}
+                >
+                  {formatCurrency(tier.regularPrice, '₹')}
+                </Text>
+              ) : null}
+            </View>
+            {savings > 0 ? (
+              <Text style={{ fontSize: 11.5, fontWeight: '600', color: colors.paidText, marginTop: 2 }}>
+                Save {formatCurrency(savings, '₹')} ({tier.discountPct}% off)
+              </Text>
+            ) : null}
           </View>
           <View style={[styles.badge, { backgroundColor: statusBg }]}>
             <Text style={[styles.badgeText, { color: statusColor }]}>
@@ -78,20 +103,26 @@ export const SubscriptionMandateModal: React.FC<{
 
         <Text style={styles.descText}>
           {isGrace
-            ? `Subscription expired. You have ${billingState.graceDaysLeft} day(s) of read-only access left to renew. Your data is safe and will be unlocked right after payment verification.`
+            ? `Subscription expired. You have ${billingState.graceDaysLeft} day(s) of read-only access left to renew. Your data is safe and unlocks right after payment verification.`
             : `Active till ${formatFullDate(
                 billingState.renewalDate || activeTenant.renewalDate
               )}. Renew early anytime — days are added on top of your current expiry.`}
         </Text>
 
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 12 }}>
-          {([1, 3, 6, 12] as const).map((m) => (
+          {PLATFORM_PLAN_TIERS.map((t) => (
             <PillChip
-              key={m}
-              label={m === 3 ? '3M (Popular)' : `${m}M`}
+              key={t.months}
+              label={
+                t.months === 3
+                  ? '3M · Popular'
+                  : t.discountPct > 0
+                  ? `${t.months}M · -${t.discountPct}%`
+                  : '1M'
+              }
               compact
-              active={months === m}
-              onPress={() => setMonths(m)}
+              active={months === t.months}
+              onPress={() => setMonths(t.months)}
             />
           ))}
         </View>

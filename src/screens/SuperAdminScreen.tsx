@@ -12,7 +12,9 @@ import {
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useCRM } from '../store/CRMContext';
-import { PLATFORM_PRICING, TenantStatus } from '../types/crm';
+import { getPlatformPlanTier, PLATFORM_PLAN_TIERS, TenantStatus } from '../types/crm';
+import { QrCodeSvg } from '../components/QrCodeSvg';
+import { buildUpiUri } from '../utils/whatsapp';
 import { colors, radius, spacing, typography } from '../theme/tokens';
 import { addDaysISO, formatFullDate } from '../utils/dates';
 import { formatCurrency } from '../utils/format';
@@ -31,6 +33,7 @@ export const SuperAdminScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
   const {
     superAdmin,
+    platformBilling,
     tenants,
     auditLogs,
     logout,
@@ -39,12 +42,17 @@ export const SuperAdminScreen: React.FC = () => {
     updateTenantAdmin,
     deleteTenant,
     updateSuperAdminConfig,
+    updatePlatformBilling,
   } = useCRM();
 
   const [filter, setFilter] = useState<AdminFilter>('all');
   const [query, setQuery] = useState('');
   const [selectedTenantId, setSelectedTenantId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [upiIdDraft, setUpiIdDraft] = useState(platformBilling.upiId);
+  const [upiPayeeDraft, setUpiPayeeDraft] = useState(platformBilling.payeeName);
+  const [waDraft, setWaDraft] = useState(platformBilling.whatsapp);
+  const [settingsBusy, setSettingsBusy] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [newBizName, setNewBizName] = useState('');
   const [newOwnerName, setNewOwnerName] = useState('');
@@ -111,7 +119,7 @@ export const SuperAdminScreen: React.FC = () => {
       trial,
       pastDue,
       suspended,
-      mrr: active * PLATFORM_PRICING.monthlyPrice,
+      mrr: active * 999,
     };
   }, [tenants]);
 
@@ -198,6 +206,9 @@ export const SuperAdminScreen: React.FC = () => {
                 onPress={() => {
                   setPlatformNameDraft(superAdmin.platformName);
                   setAdminPhoneDraft(superAdmin.phone);
+                  setUpiIdDraft(platformBilling.upiId);
+                  setUpiPayeeDraft(platformBilling.payeeName || superAdmin.platformName);
+                  setWaDraft(platformBilling.whatsapp || superAdmin.phone);
                   setSettingsOpen(true);
                 }}
                 style={styles.iconBtn}
@@ -476,13 +487,15 @@ export const SuperAdminScreen: React.FC = () => {
             <HairlineCard>
               <Text style={styles.cardCap}>Mark Payment Received (UPI / QR)</Text>
               <View style={styles.chipsRow}>
-                {([1, 3, 6, 12] as const).map((m) => (
+                {PLATFORM_PLAN_TIERS.map((t) => (
                   <PillChip
-                    key={m}
-                    label={`${m}M · ${formatCurrency(m * PLATFORM_PRICING.monthlyPrice, '₹')}`}
+                    key={t.months}
+                    label={`${t.months}M · ${formatCurrency(t.price, '₹')}${
+                      t.discountPct > 0 ? ` (-${t.discountPct}%)` : ''
+                    }`}
                     compact
                     onPress={() =>
-                      updateTenantAdmin(selectedTenant.id, { addMonths: m })
+                      updateTenantAdmin(selectedTenant.id, { addMonths: t.months })
                     }
                   />
                 ))}
@@ -565,7 +578,7 @@ export const SuperAdminScreen: React.FC = () => {
                 {addBusy
                   ? 'Creating…'
                   : `Activate ISP (${newDuration}M · ${formatCurrency(
-                      newDuration * PLATFORM_PRICING.monthlyPrice,
+                      getPlatformPlanTier(newDuration).price,
                       '₹'
                     )})`}
               </Text>
@@ -635,42 +648,109 @@ export const SuperAdminScreen: React.FC = () => {
           <View style={styles.field}>
             <Text style={styles.miniLbl}>Prepaid Plan Duration</Text>
             <View style={styles.chipsRow}>
-              {([1, 3, 6, 12] as const).map((m) => (
+              {PLATFORM_PLAN_TIERS.map((t) => (
                 <PillChip
-                  key={m}
-                  label={`${m}M · ${formatCurrency(m * PLATFORM_PRICING.monthlyPrice, '₹')}`}
+                  key={t.months}
+                  label={`${t.months}M · ${formatCurrency(t.price, '₹')}${
+                    t.discountPct > 0 ? ` (-${t.discountPct}%)` : ''
+                  }`}
                   compact
-                  active={newDuration === m}
-                  onPress={() => setNewDuration(m)}
+                  active={newDuration === t.months}
+                  onPress={() => setNewDuration(t.months)}
                 />
               ))}
             </View>
           </View>
         </SheetModal>
 
-        {/* Platform Settings */}
+        {/* Platform Settings (including YOUR live Renewal UPI QR ID!) */}
         <SheetModal
           visible={settingsOpen}
           onClose={() => setSettingsOpen(false)}
-          title="Platform Settings"
-          subtitle="Super Admin contact & platform name"
-          maxHeightPct="60%"
+          title="Platform & Renewal UPI"
+          subtitle="Shown to ISP owners when renewing their subscription"
+          maxHeightPct="85%"
           footer={
             <TouchableOpacity
-              onPress={() => {
+              disabled={settingsBusy}
+              onPress={async () => {
+                setSettingsBusy(true);
+                const name = platformNameDraft.trim() || 'Next 19';
                 updateSuperAdminConfig({
-                  platformName: platformNameDraft.trim() || 'Next 19',
+                  platformName: name,
                   phone: adminPhoneDraft.trim() || superAdmin.phone,
                 });
-                setSettingsOpen(false);
+                const res = await updatePlatformBilling({
+                  platformName: name,
+                  upiId: upiIdDraft.trim(),
+                  upiPayeeName: upiPayeeDraft.trim() || name,
+                  whatsapp: waDraft.trim(),
+                });
+                setSettingsBusy(false);
+                if (res.ok) setSettingsOpen(false);
               }}
-              style={styles.openWsBtn}
+              style={[styles.openWsBtn, settingsBusy && { opacity: 0.6 }]}
               activeOpacity={0.82}
             >
-              <Text style={styles.openWsText}>Save Settings</Text>
+              <Text style={styles.openWsText}>
+                {settingsBusy ? 'Saving…' : 'Save Settings'}
+              </Text>
             </TouchableOpacity>
           }
         >
+          {upiIdDraft.trim() ? (
+            <HairlineCard>
+              <View style={{ alignItems: 'center', gap: 6, paddingVertical: 4 }}>
+                <QrCodeSvg
+                  value={buildUpiUri({
+                    upiId: upiIdDraft.trim(),
+                    payeeName: upiPayeeDraft.trim() || platformNameDraft.trim() || 'Next 19',
+                    amount: 2699,
+                    note: 'Next 19 3M Plan',
+                  })}
+                  size={132}
+                  color={colors.text}
+                />
+                <Text style={{ fontSize: 11.5, color: colors.textMuted }}>
+                  Live preview · 3M Popular (₹2,699)
+                </Text>
+              </View>
+            </HairlineCard>
+          ) : null}
+
+          <View style={styles.field}>
+            <Text style={styles.miniLbl}>Your Renewal UPI ID (generates QR automatically)</Text>
+            <TextInput
+              value={upiIdDraft}
+              onChangeText={setUpiIdDraft}
+              autoCapitalize="none"
+              autoCorrect={false}
+              placeholder="e.g. yourname@okaxis"
+              placeholderTextColor={colors.textMuted}
+              style={styles.input}
+            />
+          </View>
+          <View style={styles.field}>
+            <Text style={styles.miniLbl}>UPI Payee Display Name</Text>
+            <TextInput
+              value={upiPayeeDraft}
+              onChangeText={setUpiPayeeDraft}
+              placeholder="Next 19"
+              placeholderTextColor={colors.textMuted}
+              style={styles.input}
+            />
+          </View>
+          <View style={styles.field}>
+            <Text style={styles.miniLbl}>WhatsApp Number (for payment screenshots)</Text>
+            <TextInput
+              value={waDraft}
+              onChangeText={setWaDraft}
+              keyboardType="phone-pad"
+              placeholder="10-digit number"
+              placeholderTextColor={colors.textMuted}
+              style={[styles.input, typography.tabular]}
+            />
+          </View>
           <View style={styles.field}>
             <Text style={styles.miniLbl}>Platform Name</Text>
             <TextInput

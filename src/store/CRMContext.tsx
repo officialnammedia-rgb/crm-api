@@ -294,6 +294,12 @@ interface CRMContextValue {
   impersonateTenant: (tenantId: string) => void;
   exitImpersonation: () => void;
   updateSuperAdminConfig: (patch: Partial<SuperAdminConfig>) => void;
+  updatePlatformBilling: (patch: {
+    platformName?: string;
+    upiId?: string;
+    upiPayeeName?: string;
+    whatsapp?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
 
   // Permissions
   isAdmin: boolean;
@@ -488,6 +494,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
           const res = await api.fetchAdminTenants(tokenOverride);
           setTenants((res.tenants || []).map(mapAdminTenantSummary));
           setAuditLogs((res.auditLogs || []).map(mapAuditLog));
+          if (res.platformBilling) setPlatformBilling(res.platformBilling);
         } else {
           const res = await api.fetchWorkspace(tokenOverride);
           const mapped = mapWorkspacePayload(res);
@@ -1308,6 +1315,40 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
       showToast('Platform settings saved');
     },
     [showToast]
+  );
+
+  const updatePlatformBilling = useCallback(
+    async (patch: {
+      platformName?: string;
+      upiId?: string;
+      upiPayeeName?: string;
+      whatsapp?: string;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      if (patch.platformName) {
+        setSuperAdmin((prev) => ({ ...prev, platformName: patch.platformName! }));
+      }
+      if (API_CONFIG.isConfigured && session?.role === 'superadmin') {
+        try {
+          const res = await api.updatePlatformSettings(patch);
+          if (res?.platformBilling) setPlatformBilling(res.platformBilling);
+          hapticSuccess();
+          showToast('Renewal UPI & platform settings saved');
+          return { ok: true };
+        } catch (err: any) {
+          return { ok: false, error: err?.message || 'Could not save settings.' };
+        }
+      }
+      setPlatformBilling((prev) => ({
+        ...prev,
+        ...(patch.platformName ? { platformName: patch.platformName } : {}),
+        ...(patch.upiId !== undefined ? { upiId: patch.upiId } : {}),
+        ...(patch.upiPayeeName !== undefined ? { payeeName: patch.upiPayeeName } : {}),
+        ...(patch.whatsapp !== undefined ? { whatsapp: patch.whatsapp } : {}),
+      }));
+      showToast('Renewal UPI settings saved');
+      return { ok: true };
+    },
+    [session?.role, showToast]
   );
 
   const isAdmin = activeRole.type === 'admin';
@@ -2524,6 +2565,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
       impersonateTenant,
       exitImpersonation,
       updateSuperAdminConfig,
+      updatePlatformBilling,
       isAdmin,
       can,
       setActiveRole,
@@ -2599,6 +2641,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
       impersonateTenant,
       exitImpersonation,
       updateSuperAdminConfig,
+      updatePlatformBilling,
       isAdmin,
       can,
       setActiveRole,

@@ -285,12 +285,27 @@ function computeBillingState(tenant: {
   };
 }
 
-function getPlatformBillingInfo() {
+function getPlanAmount(months: 1 | 3 | 6 | 12): number {
+  return config.planPrices[months] ?? months * config.standardMonthlyPrice;
+}
+
+async function getPlatformBillingInfo(client?: pg.PoolClient) {
+  let dbRow: any = null;
+  if (client) {
+    try {
+      const r = await client.query(`SELECT * FROM public.platform_settings WHERE id = 1`);
+      dbRow = r.rows[0] || null;
+    } catch {
+      dbRow = null;
+    }
+  }
   return {
-    upiId: config.platformUpiId,
-    payeeName: config.platformUpiPayee || config.platformName,
-    whatsapp: config.platformWhatsapp || config.superAdminPhone,
+    platformName: dbRow?.platform_name || config.platformName,
+    upiId: dbRow?.upi_id || config.platformUpiId,
+    payeeName: dbRow?.upi_payee_name || config.platformUpiPayee || config.platformName,
+    whatsapp: dbRow?.whatsapp_number || config.platformWhatsapp || config.superAdminPhone,
     monthlyPrice: config.standardMonthlyPrice,
+    planPrices: config.planPrices,
     graceDays: config.graceDays,
   };
 }
@@ -647,7 +662,7 @@ app.get('/terms', async (_req, reply) => {
        <p>${config.platformName} provides white-label billing, customer management, receipt generation, and field collector tracking software for Internet Service Providers (ISPs).</p>
        <h2>2. Subscription, Billing &amp; 7-Day Grace Period</h2>
        <ul>
-         <li>Standard plan pricing is a flat introductory rate of <strong>₹${config.standardMonthlyPrice}/month</strong> (commonly billed quarterly or monthly upfront via UPI/QR or approved payment methods).</li>
+         <li>Standard plan pricing starts at <strong>₹${config.planPrices[1]}/month</strong> flat introductory rate — with multi-month discounts: <strong>3 Months ₹${config.planPrices[3].toLocaleString('en-IN')}</strong> (~10% off), <strong>6 Months ₹${config.planPrices[6].toLocaleString('en-IN')}</strong> (~15% off), and <strong>12 Months ₹${config.planPrices[12].toLocaleString('en-IN')}</strong> (20% off).</li>
          <li>If a subscription passes its renewal date, the workspace enters a <strong>7-day read-only grace period</strong>. During this window, you and your collectors can still view customers and past bills, but cannot create, update, or mark payments.</li>
          <li>If still unpaid after 7 days, the workspace is locked until renewed. <strong>We do not delete your data immediately</strong> — records remain safely archived for at least 90 days so you can reactivate anytime without losing history.</li>
        </ul>
@@ -1211,10 +1226,11 @@ app.get('/v1/workspace', { preHandler: requireTenantMember }, async (req, reply)
       ? settlements.rows.filter((s) => s.collector_id === actor.collector!.id)
       : settlements.rows;
 
+    const platformBilling = await getPlatformBillingInfo(client);
     return {
       tenant: actor.tenant,
       billing: actor.billing,
-      platformBilling: getPlatformBillingInfo(),
+      platformBilling,
       mandate: mandate.rows[0] || null,
       areas: areas.rows,
       plans: plans.rows,
@@ -2389,7 +2405,59 @@ app.get('/v1/admin/tenants', { preHandler: requireSuperAdmin }, async () => {
       `),
       client.query(`SELECT * FROM public.audit_logs ORDER BY created_at DESC LIMIT 60`),
     ]);
-    return { tenants: tenants.rows, auditLogs: logs.rows };
+    const platformBilling = await getPlatformBillingInfo(client);
+    return { tenants: tenants.rows, auditLogs: logs.rows, platformBilling };
+  });
+});
+
+app.get('/v1/admin/platform-settings', { preHandler: requireSuperAdmin }, async () => {
+  return withScope({ role: 'superadmin' }, async (client) => {
+    const platformBilling = await getPlatformBillingInfo(client);
+    return { ok: true, platformBilling };
+  });
+});
+
+app.patch('/v1/admin/platform-settings', { preHandler: requireSuperAdmin }, async (req, reply) => {
+  const body = z
+    .object({
+      platformName: z.string().min(2).max(60).optional(),
+      upiId: z.string().max(100).optional(),
+      upiPayeeName: z.string().max(100).optional(),
+      whatsapp: z.string().max(20).optional(),
+    })
+    .safeParse(req.body);
+  if (!body.success) return reply.code(400).send({ error: 'Invalid platform settings' });
+  const d = body.data;
+  const waDigits = d.whatsapp !== undefined ? normalizePhone10(d.whatsapp) : undefined;
+
+  return withScope({ role: 'superadmin' }, async (client) => {
+    const current = await getPlatformBillingInfo(client);
+    await client.query(
+      `INSERT INTO public.platform_settings (id, platform_name, upi_id, upi_payee_name, whatsapp_number, updated_at)
+       VALUES (1, $1, $2, $3, $4, now())
+       ON CONFLICT (id) DO UPDATE SET
+         platform_name = EXCLUDED.platform_name,
+         upi_id = EXCLUDED.upi_id,
+         upi_payee_name = EXCLUDED.upi_payee_name,
+         whatsapp_number = EXCLUDED.whatsapp_number,
+         updated_at = now()`,
+      [
+        d.platformName?.trim() || current.platformName,
+        d.upiId !== undefined ? d.upiId.trim() : current.upiId,
+        d.upiPayeeName !== undefined ? d.upiPayeeName.trim() : current.payeeName,
+        waDigits !== undefined ? waDigits : current.whatsapp,
+      ]
+    );
+    const updated = await getPlatformBillingInfo(client);
+    await writeAudit(
+      client,
+      null,
+      req.auth,
+      `Updated platform renewal UPI (${updated.upiId || 'not set'})`,
+      `${config.platformName} Super Admin`,
+      'superadmin'
+    );
+    return { ok: true, platformBilling: updated };
   });
 });
 
@@ -2547,15 +2615,16 @@ app.patch('/v1/admin/tenants/:id', { preHandler: requireSuperAdmin }, async (req
         [days, body.data.adminNotes ?? null, id]
       );
       if (extRes.rows[0]) {
+        const paidAmt = getPlanAmount(body.data.addMonths);
         await client.query(
           `UPDATE public.mandates SET status = 'active', next_debit_date = $1::date, last_debit_at = now(), last_debit_amount = $2, updated_at = now() WHERE tenant_id = $3`,
-          [extRes.rows[0].renewal_date, body.data.addMonths * config.standardMonthlyPrice, id]
+          [extRes.rows[0].renewal_date, paidAmt, id]
         );
         await writeAudit(
           client,
           id,
           req.auth,
-          `Marked ${body.data.addMonths}M paid (₹${body.data.addMonths * config.standardMonthlyPrice}) · Renewed till ${String(extRes.rows[0].renewal_date).slice(0, 10)}`,
+          `Marked ${body.data.addMonths}M paid (₹${paidAmt}) · Renewed till ${String(extRes.rows[0].renewal_date).slice(0, 10)}`,
           `${config.platformName} Super Admin`,
           'superadmin'
         );

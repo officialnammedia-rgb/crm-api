@@ -301,6 +301,25 @@ create table if not exists public.audit_logs (
 create index if not exists idx_audit_tenant on public.audit_logs (tenant_id, created_at desc);
 create index if not exists idx_audit_tenant_actor on public.audit_logs (tenant_id, actor, created_at desc);
 
+-- 13. Platform Settings (single-row config for renewal UPI QR & support WhatsApp)
+create table if not exists public.platform_settings (
+  id integer primary key check (id = 1),
+  platform_name text not null default 'Next 19',
+  upi_id text not null default '',
+  upi_payee_name text not null default 'Next 19',
+  whatsapp_number text not null default '',
+  updated_at timestamptz not null default now()
+);
+alter table public.platform_settings enable row level security;
+alter table public.platform_settings force row level security;
+drop policy if exists platform_settings_select_all on public.platform_settings;
+create policy platform_settings_select_all on public.platform_settings
+  for select using (true);
+drop policy if exists platform_settings_admin_write on public.platform_settings;
+create policy platform_settings_admin_write on public.platform_settings
+  for all using (public.is_superadmin() or public.is_system())
+  with check (public.is_superadmin() or public.is_system());
+
 -- ============================================================================
 -- ENABLE & FORCE ROW LEVEL SECURITY ON EVERY TABLE (fail-closed by default!)
 -- ============================================================================

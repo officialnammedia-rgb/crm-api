@@ -34,6 +34,55 @@ export const PLATFORM_PRICING = {
   mandateAuthAmount: 1, // ₹1 refundable e-Mandate / UPI Autopay verification
 } as const;
 
+export interface PlatformPlanTier {
+  months: 1 | 3 | 6 | 12;
+  price: number;
+  regularPrice: number;
+  monthlyEquivalent: number;
+  discountPct: number;
+  badge?: string;
+}
+
+export const PLATFORM_PLAN_TIERS: PlatformPlanTier[] = [
+  {
+    months: 1,
+    price: 999,
+    regularPrice: 999,
+    monthlyEquivalent: 999,
+    discountPct: 0,
+  },
+  {
+    months: 3,
+    price: 2699,
+    regularPrice: 2997,
+    monthlyEquivalent: 900,
+    discountPct: 10,
+    badge: 'Popular',
+  },
+  {
+    months: 6,
+    price: 5099,
+    regularPrice: 5994,
+    monthlyEquivalent: 850,
+    discountPct: 15,
+  },
+  {
+    months: 12,
+    price: 9590,
+    regularPrice: 11988,
+    monthlyEquivalent: 799,
+    discountPct: 20,
+    badge: 'Best Value',
+  },
+];
+
+export function getPlatformPlanTier(months: 1 | 3 | 6 | 12): PlatformPlanTier {
+  return (
+    PLATFORM_PLAN_TIERS.find((t) => t.months === months) ??
+    PLATFORM_PLAN_TIERS[0]
+  );
+}
+
 export type CustomerFilter =
   | 'all'
   | 'paid'
@@ -243,10 +292,12 @@ export interface BillingState {
 }
 
 export interface PlatformBillingInfo {
+  platformName?: string;
   upiId: string;
   payeeName: string;
   whatsapp: string;
   monthlyPrice: number;
+  planPrices?: Record<1 | 3 | 6 | 12, number>;
   graceDays: number;
 }
 
