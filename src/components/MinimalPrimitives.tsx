@@ -366,7 +366,7 @@ export const SheetModal: React.FC<{
               borderTopLeftRadius: isFull ? 0 : radius.xl,
               borderTopRightRadius: isFull ? 0 : radius.xl,
               paddingTop: isFull ? insets.top : 0,
-              paddingBottom: Math.max(insets.bottom, 16),
+              paddingBottom: footer ? 0 : Math.max(insets.bottom, 16),
             },
           ]}
         >
@@ -416,7 +416,16 @@ export const SheetModal: React.FC<{
           >
             {children}
           </ScrollView>
-          {footer ? <View style={styles.sheetFooter}>{footer}</View> : null}
+          {footer ? (
+            <View
+              style={[
+                styles.sheetFooter,
+                { paddingBottom: Math.max(insets.bottom, 14) },
+              ]}
+            >
+              {footer}
+            </View>
+          ) : null}
         </Animated.View>
       </KeyboardAvoidingView>
     </Modal>

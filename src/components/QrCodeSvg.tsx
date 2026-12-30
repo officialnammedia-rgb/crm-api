@@ -9,6 +9,9 @@ interface QrCodeSvgProps {
   size?: number;
   color?: string;
   bgColor?: string;
+  padding?: number;
+  frameRadius?: number;
+  borderColor?: string;
 }
 
 export const QrCodeSvg: React.FC<QrCodeSvgProps> = ({
@@ -16,6 +19,9 @@ export const QrCodeSvg: React.FC<QrCodeSvgProps> = ({
   size = 188,
   color = '#111315',
   bgColor = '#FFFFFF',
+  padding = 14,
+  frameRadius = radius.lg,
+  borderColor = colors.border,
 }) => {
   const { modules, moduleCount } = useMemo(() => {
     const qr = QRCode.create(value || 'payment', {
@@ -37,7 +43,17 @@ export const QrCodeSvg: React.FC<QrCodeSvgProps> = ({
   const cellSize = size / moduleCount;
 
   return (
-    <View style={[styles.frame, { backgroundColor: bgColor }]}>
+    <View
+      style={[
+        styles.frame,
+        {
+          backgroundColor: bgColor,
+          padding,
+          borderRadius: frameRadius,
+          borderColor,
+        },
+      ]}
+    >
       <Svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
         <Rect x={0} y={0} width={size} height={size} fill={bgColor} />
         {modules.map((m) => (
