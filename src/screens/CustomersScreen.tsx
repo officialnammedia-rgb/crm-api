@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   FlatList,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -41,9 +42,20 @@ export const CustomersScreen: React.FC<CustomersScreenProps> = ({
     getPlan,
     getCollector,
     toggleCustomerQuick,
+    refreshWorkspace,
   } = useCRM();
 
   const [query, setQuery] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await refreshWorkspace();
+    } finally {
+      setRefreshing(false);
+    }
+  };
   const [modeFilter, setModeFilter] = useState<PaymentModeFilter>('all');
   const [areaFilter, setAreaFilter] = useState<string>('all');
   const [collectorFilter, setCollectorFilter] = useState<string>('all');
@@ -355,6 +367,14 @@ export const CustomersScreen: React.FC<CustomersScreenProps> = ({
           ]}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={handleRefresh}
+              tintColor={colors.textSecondary}
+              colors={[colors.accent]}
+            />
+          }
           ListEmptyComponent={
             <EmptyState
               icon="users"

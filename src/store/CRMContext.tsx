@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { AppState, AppStateStatus } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   ActiveRole,
@@ -293,6 +294,8 @@ interface CRMContextValue {
   getCustomer: (id: string) => Customer | undefined;
   getBill: (id: string) => Bill | undefined;
   fetchCustomerBills: (customerId: string, months?: number) => Promise<Bill[]>;
+  refreshWorkspace: () => Promise<void>;
+  fetchActivityLogs: (actorFilter?: string) => Promise<AuditLogEntry[]>;
 
   // CRM Actions
   markCustomerPaid: (
@@ -376,6 +379,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
   const otpChallengesRef = useRef<Map<string, PendingOtpChallenge>>(new Map());
   const lockoutMapRef = useRef<Map<string, number>>(new Map());
   const billHistoryCacheRef = useRef<Map<string, Bill>>(new Map());
+  const lastSyncAtRef = useRef<number>(Date.now());
   const pendingSessionRef = useRef<{
     session: AuthSession;
     role: ActiveRole;
@@ -464,6 +468,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
           setTenants([mapped.tenant]);
           setAuditLogs(mapped.auditLogs);
         }
+        lastSyncAtRef.current = Date.now();
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
           setSession(null);
@@ -546,6 +551,22 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   }, [syncFromRemote]);
 
+  const refreshWorkspace = useCallback(async () => {
+    if (!session || !API_CONFIG.isConfigured) return;
+    await syncFromRemote(session.role);
+  }, [session, syncFromRemote]);
+
+  // Foreground auto-sync: refreshes live data when returning to the app after >15s
+  useEffect(() => {
+    if (!session?.authenticated || !API_CONFIG.isConfigured) return;
+    const sub = AppState.addEventListener('change', (nextState: AppStateStatus) => {
+      if (nextState === 'active' && Date.now() - lastSyncAtRef.current > 15000) {
+        syncFromRemote(session.role);
+      }
+    });
+    return () => sub.remove();
+  }, [session?.authenticated, session?.role, syncFromRemote]);
+
   // Persist workspace data (when live API is active, only store prefs — never multi-tenant data!)
   useEffect(() => {
     if (!hydrated) return;
@@ -601,6 +622,34 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
       );
     },
     [activeTenant.id]
+  );
+
+  const fetchActivityLogs = useCallback(
+    async (actorFilter?: string): Promise<AuditLogEntry[]> => {
+      const localFallback = () => {
+        const scoped =
+          session?.role === 'superadmin'
+            ? auditLogs
+            : auditLogs.filter((l) => l.tenantId === activeTenant.id);
+        if (!actorFilter) return scoped.slice(0, 100);
+        const q = actorFilter.toLowerCase();
+        return scoped
+          .filter((l) => l.actor.toLowerCase().includes(q))
+          .slice(0, 100);
+      };
+      if (!API_CONFIG.isConfigured || session?.role !== 'admin') {
+        return localFallback();
+      }
+      try {
+        const res = await api.fetchActivity({ limit: 120, actor: actorFilter });
+        const mapped = (res?.auditLogs || []).map(mapAuditLog);
+        if (!actorFilter) setAuditLogs(mapped);
+        return mapped;
+      } catch {
+        return localFallback();
+      }
+    },
+    [activeTenant.id, auditLogs, session?.role]
   );
 
   // Strict tenant-scoped read slices
@@ -2412,6 +2461,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
       getCustomer,
       getBill,
       fetchCustomerBills,
+      refreshWorkspace,
+      fetchActivityLogs,
       markCustomerPaid,
       markCustomerUnpaid,
       toggleCustomerQuick,
@@ -2482,6 +2533,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
       getCustomer,
       getBill,
       fetchCustomerBills,
+      refreshWorkspace,
+      fetchActivityLogs,
       markCustomerPaid,
       markCustomerUnpaid,
       toggleCustomerQuick,

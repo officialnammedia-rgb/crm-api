@@ -42,6 +42,7 @@ import {
   SecurityCenterModal,
   SubscriptionMandateModal,
 } from './src/modals/SecurityAndBillingModals';
+import { ErrorBoundary } from './src/components/ErrorBoundary';
 import { ToastBar } from './src/components/MinimalPrimitives';
 
 type TabKey = 'overview' | 'customers' | 'team' | 'more';
@@ -503,9 +504,11 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <ThemeProvider>
-        <CRMProvider>
-          <AppShell />
-        </CRMProvider>
+        <ErrorBoundary>
+          <CRMProvider>
+            <AppShell />
+          </CRMProvider>
+        </ErrorBoundary>
       </ThemeProvider>
     </SafeAreaProvider>
   );

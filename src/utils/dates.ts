@@ -95,3 +95,19 @@ export function formatTimeAgo(timestamp: string): string {
   if (days === 1) return 'Yesterday';
   return `${days}d ago`;
 }
+
+export function formatExactDateTime(timestamp?: string): string {
+  if (!timestamp) return '—';
+  const d = new Date(timestamp);
+  if (Number.isNaN(d.getTime())) return '—';
+  const datePart = d.toLocaleDateString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+  });
+  const timePart = d.toLocaleTimeString('en-IN', {
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
+  return `${datePart} · ${timePart}`;
+}

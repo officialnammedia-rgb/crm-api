@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -56,10 +57,21 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
     activeCollector,
     isAdmin,
     can,
+    refreshWorkspace,
   } = useCRM();
 
   const [chartSheetOpen, setChartSheetOpen] = useState(false);
   const [chartRange, setChartRange] = useState<ChartRange>('7d');
+  const [refreshing, setRefreshing] = useState(false);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await refreshWorkspace();
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const today = getTodayISO();
   const tomorrow = addDaysISO(1);
@@ -281,6 +293,14 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
       style={[styles.container, { backgroundColor: palette.bg }]}
       contentContainerStyle={styles.content}
       showsVerticalScrollIndicator={false}
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={handleRefresh}
+          tintColor={palette.textSecondary}
+          colors={[colors.accent]}
+        />
+      }
     >
       {/* Apple-style Minimal Top Header */}
       <View style={styles.header}>

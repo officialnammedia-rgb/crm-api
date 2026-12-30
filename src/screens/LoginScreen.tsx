@@ -4,6 +4,7 @@ import {
   Easing,
   Image,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   ScrollView,
   StyleSheet,
@@ -819,7 +820,24 @@ export const LoginScreen: React.FC = () => {
               )}
 
               <Text style={styles.legalFooter}>
-                Encrypted with OTP-only auth · Strict tenant isolation
+                Encrypted with OTP-only auth ·{' '}
+                <Text
+                  style={styles.legalLink}
+                  onPress={() =>
+                    Linking.openURL(`${API_CONFIG.baseUrl}/privacy`).catch(() => {})
+                  }
+                >
+                  Privacy
+                </Text>
+                {' · '}
+                <Text
+                  style={styles.legalLink}
+                  onPress={() =>
+                    Linking.openURL(`${API_CONFIG.baseUrl}/terms`).catch(() => {})
+                  }
+                >
+                  Terms
+                </Text>
               </Text>
             </ScrollView>
           )}
@@ -1190,6 +1208,10 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     fontSize: 11.5,
     color: 'rgba(235, 235, 245, 0.38)',
+  },
+  legalLink: {
+    color: 'rgba(147, 197, 253, 0.78)',
+    textDecorationLine: 'underline',
   },
   demoWrap: {
     gap: 8,

@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   StyleSheet,
   Text,
   TextInput,
@@ -9,8 +10,8 @@ import {
 import { Feather } from '@expo/vector-icons';
 import { useCRM } from '../store/CRMContext';
 import { colors, radius, spacing, typography } from '../theme/tokens';
-import { PERMISSION_DEFINITIONS } from '../types/crm';
-import { formatShortDate } from '../utils/dates';
+import { AuditLogEntry, PERMISSION_DEFINITIONS } from '../types/crm';
+import { formatExactDateTime, formatShortDate } from '../utils/dates';
 import { formatCurrency, percent } from '../utils/format';
 import {
   HairlineCard,
@@ -21,7 +22,7 @@ import {
   ThinBar,
 } from '../components/MinimalPrimitives';
 
-type ColTab = 'overview' | 'access' | 'users';
+type ColTab = 'overview' | 'access' | 'users' | 'activity';
 
 interface CollectorDetailModalProps {
   collectorId: string | null;
@@ -44,13 +45,35 @@ export const CollectorDetailModal: React.FC<CollectorDetailModalProps> = ({
     updateCollector,
     toggleCollectorPermission,
     settleCollectorCash,
+    fetchActivityLogs,
   } = useCRM();
 
   const [tab, setTab] = useState<ColTab>('overview');
   const [settleAmount, setSettleAmount] = useState('');
   const [settleNote, setSettleNote] = useState('');
+  const [activityRows, setActivityRows] = useState<AuditLogEntry[]>([]);
+  const [activityLoading, setActivityLoading] = useState(false);
 
   const collector = collectorId ? getCollector(collectorId) : undefined;
+
+  useEffect(() => {
+    if (!collectorId || !isAdmin || !collector) {
+      setActivityRows([]);
+      return;
+    }
+    let active = true;
+    setActivityLoading(true);
+    fetchActivityLogs(collector.code)
+      .then((rows) => {
+        if (active) setActivityRows(rows);
+      })
+      .finally(() => {
+        if (active) setActivityLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [collectorId, collector?.code, isAdmin, fetchActivityLogs]);
 
   const assigned = useMemo(
     () =>
@@ -111,11 +134,20 @@ export const CollectorDetailModal: React.FC<CollectorDetailModalProps> = ({
       <SegmentedTabs<ColTab>
         value={tab}
         onChange={setTab}
-        items={[
-          { key: 'overview', label: 'Performance' },
-          { key: 'access', label: 'Access' },
-          { key: 'users', label: `Users (${assigned.length})` },
-        ]}
+        items={
+          isAdmin
+            ? [
+                { key: 'overview', label: 'Stats' },
+                { key: 'access', label: 'Access' },
+                { key: 'users', label: `Users (${assigned.length})` },
+                { key: 'activity', label: 'Activity' },
+              ]
+            : [
+                { key: 'overview', label: 'Performance' },
+                { key: 'access', label: 'Access' },
+                { key: 'users', label: `Users (${assigned.length})` },
+              ]
+        }
       />
 
       {tab === 'overview' ? (
@@ -331,6 +363,36 @@ export const CollectorDetailModal: React.FC<CollectorDetailModalProps> = ({
                   {formatCurrency(c.monthlyAmount, settings.currencySymbol)}
                 </Text>
               </TouchableOpacity>
+            ))
+          )}
+        </HairlineCard>
+      ) : null}
+      {tab === 'activity' && isAdmin ? (
+        <HairlineCard padded={false}>
+          {activityLoading && activityRows.length === 0 ? (
+            <View style={{ padding: spacing.lg, alignItems: 'center' }}>
+              <ActivityIndicator size="small" color={colors.textMuted} />
+            </View>
+          ) : activityRows.length === 0 ? (
+            <Text style={styles.emptyLine}>
+              No logged activity for {collector.name} yet.
+            </Text>
+          ) : (
+            activityRows.map((log, idx) => (
+              <View
+                key={log.id}
+                style={[
+                  styles.custRow,
+                  idx < activityRows.length - 1 && styles.rowBorder,
+                ]}
+              >
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={styles.custName}>{log.event}</Text>
+                  <Text style={styles.custSub}>
+                    {log.actor} · {formatExactDateTime(log.timestamp)}
+                  </Text>
+                </View>
+              </View>
             ))
           )}
         </HairlineCard>

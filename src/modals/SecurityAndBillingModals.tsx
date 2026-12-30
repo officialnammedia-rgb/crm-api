@@ -6,6 +6,7 @@ import { PLATFORM_PRICING } from '../types/crm';
 import { colors, radius, spacing, typography } from '../theme/tokens';
 import {
   diffDaysFromToday,
+  formatExactDateTime,
   formatFullDate,
   formatTimeAgo,
 } from '../utils/dates';
@@ -150,11 +151,13 @@ export const SecurityCenterModal: React.FC<{
     securityPrefs,
     updateSecurityPrefs,
     auditLogs,
+    fetchActivityLogs,
     logout,
   } = useCRM();
 
   const [bioAvailable, setBioAvailable] = useState(false);
   const [bioLabel, setBioLabel] = useState('Biometric lock');
+  const [liveLogs, setLiveLogs] = useState(auditLogs);
 
   useEffect(() => {
     if (!visible) return;
@@ -162,12 +165,15 @@ export const SecurityCenterModal: React.FC<{
       setBioAvailable(res.available);
       setBioLabel(res.label);
     });
-  }, [visible]);
+    if (isSuperAdmin || isAdmin) {
+      fetchActivityLogs().then((rows) => setLiveLogs(rows));
+    }
+  }, [visible, isSuperAdmin, isAdmin, fetchActivityLogs]);
 
   const scopedLogs = isSuperAdmin
-    ? auditLogs.slice(0, 20)
+    ? liveLogs.slice(0, 50)
     : isAdmin
-    ? auditLogs.filter((l) => l.tenantId === activeTenant.id).slice(0, 20)
+    ? liveLogs.filter((l) => l.tenantId === activeTenant.id || !l.tenantId).slice(0, 50)
     : [];
 
   return (
@@ -213,7 +219,7 @@ export const SecurityCenterModal: React.FC<{
       {isSuperAdmin || isAdmin ? (
         <HairlineCard padded={false}>
           <View style={styles.logHeader}>
-            <Text style={styles.microLabel}>RECENT SECURITY EVENTS</Text>
+            <Text style={styles.microLabel}>ACTIVITY & SECURITY LOG</Text>
           </View>
           {scopedLogs.length === 0 ? (
             <Text style={styles.emptyLog}>No events recorded yet.</Text>
@@ -229,7 +235,7 @@ export const SecurityCenterModal: React.FC<{
                 <View style={{ flex: 1 }}>
                   <Text style={styles.logEvent}>{log.event}</Text>
                   <Text style={styles.logMeta}>
-                    {log.actor} · {log.role} · {formatTimeAgo(log.timestamp)}
+                    {log.actor} · {formatExactDateTime(log.timestamp)} ({formatTimeAgo(log.timestamp)})
                   </Text>
                 </View>
               </View>

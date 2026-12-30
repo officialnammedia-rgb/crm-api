@@ -145,6 +145,14 @@ export const api = {
   fetchWorkspace: (tokenOverride?: string) =>
     apiRequest('/v1/workspace', { tokenOverride }),
 
+  fetchActivity: (params?: { limit?: number; actor?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.actor) qs.set('actor', params.actor);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiRequest<{ ok: boolean; auditLogs: any[] }>(`/v1/activity${suffix}`);
+  },
+
   updateSettings: (patch: Record<string, unknown>) =>
     apiRequest('/v1/settings', { method: 'PATCH', body: patch }),
 

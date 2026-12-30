@@ -299,6 +299,7 @@ create table if not exists public.audit_logs (
   created_at timestamptz not null default now()
 );
 create index if not exists idx_audit_tenant on public.audit_logs (tenant_id, created_at desc);
+create index if not exists idx_audit_tenant_actor on public.audit_logs (tenant_id, actor, created_at desc);
 
 -- ============================================================================
 -- ENABLE & FORCE ROW LEVEL SECURITY ON EVERY TABLE (fail-closed by default!)

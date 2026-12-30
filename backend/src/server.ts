@@ -297,6 +297,24 @@ function collectorCanAccessCustomer(
   );
 }
 
+function actorDisplay(
+  actor: { tenant?: any; collector?: { name: string; code?: string } | null } | null,
+  auth: AuthTokenPayload | undefined
+): string {
+  if (actor?.collector) {
+    return actor.collector.code
+      ? `${actor.collector.name} (${actor.collector.code})`
+      : actor.collector.name;
+  }
+  if (auth?.app_role === 'admin' && actor?.tenant?.owner_name) {
+    return `${actor.tenant.owner_name} (Owner)`;
+  }
+  if (auth?.app_role === 'superadmin') {
+    return `${config.platformName} Super Admin`;
+  }
+  return auth ? maskPhone(auth.email || auth.phone) : 'System';
+}
+
 async function writeAudit(
   client: pg.PoolClient,
   tenantId: string | null,
@@ -309,7 +327,7 @@ async function writeAudit(
     `INSERT INTO public.audit_logs (tenant_id, actor, role, event) VALUES ($1, $2, $3, $4)`,
     [
       tenantId,
-      actorOverride ?? (auth ? maskPhone(auth.phone) : 'System'),
+      actorOverride ?? (auth ? maskPhone(auth.email || auth.phone) : 'System'),
       roleOverride ?? (auth?.app_role ?? 'system'),
       event,
     ]
@@ -470,6 +488,84 @@ async function findAccountByIdentifier(identifier: string) {
     return null;
   });
 }
+
+// ============================================================================
+// 1B. PUBLIC LEGAL & ACCOUNT DELETION PAGES (Required for Play Store / App Store)
+// ============================================================================
+function legalPageHtml(title: string, bodyHtml: string): string {
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>${title} — ${config.platformName}</title>
+    <style>
+      body{margin:0;padding:40px 20px;background:#09090b;color:#e4e4e7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;line-height:1.65;}
+      main{max-width:680px;margin:0 auto;background:#111114;border:1px solid #27272a;border-radius:18px;padding:32px;}
+      h1{margin:0 0 8px;color:#fff;font-size:26px;letter-spacing:-0.4px;}
+      h2{margin:24px 0 8px;color:#fff;font-size:17px;}
+      p,li{color:#a1a1aa;font-size:14.5px;}
+      a{color:#38bdf8;text-decoration:none;}
+      .meta{font-size:12.5px;color:#71717a;margin-bottom:20px;}
+    </style>
+  </head>
+  <body><main>${bodyHtml}</main></body>
+</html>`;
+}
+
+app.get('/privacy', async (_req, reply) => {
+  return reply.type('text/html; charset=utf-8').send(
+    legalPageHtml(
+      'Privacy Policy',
+      `<h1>Privacy Policy</h1>
+       <p class="meta">${config.platformName} ISP CRM &amp; Billing · Last updated December 2026</p>
+       <h2>1. Data We Process</h2>
+       <p>We store business profile details, broadband plans, service zones, collector profiles, subscriber billing records, payment receipts, and security audit logs strictly inside an isolated PostgreSQL workspace for each registered ISP.</p>
+       <h2>2. Multi-Tenant Data Isolation</h2>
+       <p>Every ISP workspace is isolated using PostgreSQL Row-Level Security (RLS) enforced at the database engine layer. No ISP can access another ISP's subscribers, bills, or collector data. Field collectors can only view subscribers in their assigned zones.</p>
+       <h2>3. Authentication &amp; Storage</h2>
+       <p>Sign-in uses passwordless one-time verification codes (OTP) delivered via encrypted email. Session tokens are stored securely using iOS Keychain / Android Keystore.</p>
+       <h2>4. Contact &amp; Deletion Requests</h2>
+       <p>For privacy inquiries or workspace deletion, contact <a href="mailto:${config.superAdminEmail}">${config.superAdminEmail}</a> or visit <a href="/account-deletion">/account-deletion</a>.</p>`
+    )
+  );
+});
+
+app.get('/terms', async (_req, reply) => {
+  return reply.type('text/html; charset=utf-8').send(
+    legalPageHtml(
+      'Terms of Service',
+      `<h1>Terms of Service</h1>
+       <p class="meta">${config.platformName} ISP CRM &amp; Billing · Last updated December 2026</p>
+       <h2>1. Service Scope</h2>
+       <p>${config.platformName} provides white-label billing, customer management, receipt generation, and field collector tracking software for Internet Service Providers (ISPs).</p>
+       <h2>2. Data Ownership &amp; Responsibility</h2>
+       <p>Each ISP retains full ownership of its customer records, plans, and invoices. ISP owners are responsible for managing collector permissions, ensuring accurate GST/tax settings, and complying with applicable local regulations and customer messaging consent.</p>
+       <h2>3. Availability &amp; Billing</h2>
+       <p>Features are provided under our standard single-plan SaaS terms. We maintain encrypted HTTPS transport, automated backups, and strict tenant separation. Abuse, unauthorized access attempts, or spam may result in account suspension.</p>
+       <h2>4. Support</h2>
+       <p>Contact <a href="mailto:${config.superAdminEmail}">${config.superAdminEmail}</a> for billing or technical support.</p>`
+    )
+  );
+});
+
+app.get('/account-deletion', async (_req, reply) => {
+  return reply.type('text/html; charset=utf-8').send(
+    legalPageHtml(
+      'Account & Data Deletion',
+      `<h1>Account &amp; Data Deletion</h1>
+       <p class="meta">${config.platformName} ISP CRM &amp; Billing</p>
+       <p>ISP owners may request permanent deletion of their workspace and all associated subscriber, bill, collector, and payment records at any time.</p>
+       <h2>How to Request Deletion</h2>
+       <ol>
+         <li>Send an email from your registered owner email address to <a href="mailto:${config.superAdminEmail}">${config.superAdminEmail}</a> with the subject <strong>"Delete ISP Workspace"</strong>.</li>
+         <li>Include your ISP business name to confirm ownership.</li>
+         <li>We verify the request and permanently purge all workspace data within 7 business days.</li>
+       </ol>
+       <p>Field collectors who wish to be removed should ask their ISP owner to deactivate or delete their collector account.</p>`
+    )
+  );
+});
 
 // ============================================================================
 // 2. OTP-ONLY AUTHENTICATION (Resend Email OTP primary + Free-Access Signup)
@@ -723,7 +819,12 @@ app.post(
       return reply.code(403).send({ error: 'Collector account is disabled.' });
     }
 
-    const actorLabel = identifier.includes('@') ? maskEmail(identifier) : maskPhone(identifier);
+    const actorLabel =
+      account.role === 'collector' || account.role === 'admin' || account.role === 'superadmin'
+        ? account.label
+        : identifier.includes('@')
+        ? maskEmail(identifier)
+        : maskPhone(identifier);
     const token = signJwt({
       sub: account.sub,
       phone: account.phone || identifier,
@@ -1013,6 +1114,34 @@ app.get('/v1/workspace', { preHandler: requireTenantMember }, async (req, reply)
   });
 });
 
+// Owner-only live Activity Log endpoint (supports filtering by collector code/name)
+app.get('/v1/activity', { preHandler: requireTenantOwner }, async (req, reply) => {
+  const q = req.query as { limit?: string; actor?: string };
+  const parsedLimit = Number(q?.limit ?? 100);
+  const limit = Number.isFinite(parsedLimit)
+    ? Math.max(10, Math.min(200, Math.floor(parsedLimit)))
+    : 100;
+  const actorFilter = q?.actor?.trim() || '';
+  const tenantId = req.auth!.tenant_id!;
+
+  return withScope({ role: 'admin', tenantId }, async (client) => {
+    const actor = await loadActiveActor(client, req.auth!);
+    if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+
+    const params: any[] = [limit];
+    let clause = '';
+    if (actorFilter) {
+      params.push(`%${actorFilter}%`);
+      clause = ` WHERE actor ILIKE $2`;
+    }
+    const res = await client.query(
+      `SELECT * FROM public.audit_logs${clause} ORDER BY created_at DESC LIMIT $1`,
+      params
+    );
+    return { ok: true, auditLogs: res.rows };
+  });
+});
+
 // ============================================================================
 // 4. SETTINGS (ISP Owner Only)
 // ============================================================================
@@ -1117,6 +1246,14 @@ app.patch('/v1/settings', { preHandler: requireTenantOwner }, async (req, reply)
           d.invoiceTerms ?? null,
           tenantId,
         ]
+      );
+      await writeAudit(
+        client,
+        tenantId,
+        req.auth,
+        `Updated business & brand settings`,
+        `${res.rows[0]?.owner_name || 'Owner'} (Owner)`,
+        'admin'
       );
       return { ok: true, tenant: res.rows[0] };
     });
@@ -1292,7 +1429,13 @@ app.post('/v1/customers', { preHandler: requireTenantMember }, async (req, reply
           }
         }
 
-        await writeAudit(client, tenantId, req.auth, `Added subscriber ${customer.user_id}`);
+        await writeAudit(
+          client,
+          tenantId,
+          req.auth,
+          `Added subscriber ${customer.name} (${customer.user_id})`,
+          actorDisplay(actor, req.auth)
+        );
         return reply.code(201).send({ ok: true, customer, bill, payment });
       }
     );
@@ -1379,6 +1522,15 @@ app.patch('/v1/customers/:id', { preHandler: requireTenantMember }, async (req, 
           d.notes ?? null,
           id,
         ]
+      );
+      await writeAudit(
+        client,
+        tenantId,
+        req.auth,
+        `Updated subscriber ${res.rows[0].name} (${res.rows[0].user_id})${
+          d.monthlyAmount !== undefined ? ` · ₹${Math.round(d.monthlyAmount)}` : ''
+        }`,
+        actorDisplay(actor, req.auth)
       );
       return { ok: true, customer: res.rows[0] };
     });
@@ -1632,7 +1784,8 @@ app.post('/v1/customers/:id/pay', { preHandler: requireTenantMember }, async (re
         client,
         tenantId,
         req.auth,
-        `Marked ${target.user_id} paid (${mode}, ${bill.bill_number})`
+        `Marked ${target.name} (${target.user_id}) paid ₹${nextAmount} · ${mode === 'online' ? 'Online' : 'Offline'} (${bill.bill_number})`,
+        actorDisplay(actor, req.auth)
       );
       return { ok: true, customer: updCust.rows[0], bill, payment };
     });
@@ -1689,7 +1842,13 @@ app.post('/v1/customers/:id/unpay', { preHandler: requireTenantMember }, async (
        )`,
       [id]
     );
-    await writeAudit(client, tenantId, req.auth, `Reverted payment for ${prev.user_id}`);
+    await writeAudit(
+      client,
+      tenantId,
+      req.auth,
+      `Reverted payment for ${prev.name} (${prev.user_id}) · ₹${Number(prev.monthly_amount)}`,
+      actorDisplay(actor, req.auth)
+    );
     return { ok: true, customer: upd.rows[0] };
   });
 });
@@ -1737,6 +1896,13 @@ app.post('/v1/customers/:id/advance', { preHandler: requireTenantMember }, async
         [amt, collectorId]
       );
     }
+    await writeAudit(
+      client,
+      tenantId,
+      req.auth,
+      `Recorded advance ₹${amt} (${body.data.mode}) for ${target.name} (${target.user_id})`,
+      actorDisplay(actor, req.auth)
+    );
     return { ok: true, customer: upd.rows[0], payment: pRes.rows[0] };
   });
 });
@@ -1785,6 +1951,14 @@ app.post('/v1/customers/:id/mark-reminder', { preHandler: requireTenantMember },
     if (!actorCan(actor, 'manage_followups')) {
       return reply.code(403).send({ error: 'Follow-up permission disabled' });
     }
+    const existing = await client.query(
+      `SELECT name, user_id, collector_id, area_id FROM public.customers WHERE id = $1`,
+      [id]
+    );
+    if (!existing.rows[0]) return reply.code(404).send({ error: 'Customer not found' });
+    if (!collectorCanAccessCustomer(actor, existing.rows[0])) {
+      return reply.code(403).send({ error: 'Customer outside assigned zones' });
+    }
     const upd = await client.query(
       `UPDATE public.customers SET
          last_reminder_sent_at = now(),
@@ -1792,7 +1966,15 @@ app.post('/v1/customers/:id/mark-reminder', { preHandler: requireTenantMember },
        WHERE id = $2 RETURNING id, last_reminder_sent_at, last_qr_sent_at`,
       [includeQr, id]
     );
-    if (!upd.rows[0]) return reply.code(404).send({ error: 'Customer not found' });
+    await writeAudit(
+      client,
+      tenantId,
+      req.auth,
+      includeQr
+        ? `Sent Payment QR reminder to ${existing.rows[0].name} (${existing.rows[0].user_id})`
+        : `Sent WhatsApp follow-up to ${existing.rows[0].name} (${existing.rows[0].user_id})`,
+      actorDisplay(actor, req.auth)
+    );
     return { ok: true, customer: upd.rows[0] };
   });
 });
@@ -1802,11 +1984,33 @@ app.post('/v1/bills/:id/mark-sent', { preHandler: requireTenantMember }, async (
   if (!isValidUuid(id)) return reply.code(400).send({ error: 'Invalid bill ID' });
   const tenantId = req.auth!.tenant_id!;
   return withScope({ role: req.auth!.app_role, tenantId }, async (client) => {
+    const actor = await loadActiveActor(client, req.auth!);
+    if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+
+    const bRes = await client.query(
+      `SELECT b.id, b.bill_number, b.customer_id, b.customer_name, c.collector_id, c.area_id
+       FROM public.bills b
+       JOIN public.customers c ON c.id = b.customer_id
+       WHERE b.id = $1`,
+      [id]
+    );
+    const billRow = bRes.rows[0];
+    if (!billRow) return reply.code(404).send({ error: 'Bill not found' });
+    if (!collectorCanAccessCustomer(actor, billRow)) {
+      return reply.code(403).send({ error: 'Bill outside assigned zones' });
+    }
+
     const upd = await client.query(
       `UPDATE public.bills SET whatsapp_sent_at = now() WHERE id = $1 RETURNING id, whatsapp_sent_at`,
       [id]
     );
-    if (!upd.rows[0]) return reply.code(404).send({ error: 'Bill not found' });
+    await writeAudit(
+      client,
+      tenantId,
+      req.auth,
+      `Sent bill ${billRow.bill_number} to ${billRow.customer_name} on WhatsApp`,
+      actorDisplay(actor, req.auth)
+    );
     return { ok: true, bill: upd.rows[0] };
   });
 });
@@ -1889,6 +2093,16 @@ app.patch('/v1/collectors/:id', { preHandler: requireTenantOwner }, async (req, 
         ]
       );
       if (!res.rows[0]) return reply.code(404).send({ error: 'Collector not found' });
+      const actor = await loadActiveActor(client, req.auth!);
+      await writeAudit(
+        client,
+        tenantId,
+        req.auth,
+        `Updated collector ${res.rows[0].name} (${res.rows[0].code})${
+          d.permissions ? ' · permissions' : d.areaIds ? ' · zones' : ''
+        }`,
+        actorDisplay(actor.ok ? actor : null, req.auth)
+      );
       return { ok: true, collector: res.rows[0] };
     });
   } catch (err) {
