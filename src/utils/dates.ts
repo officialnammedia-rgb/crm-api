@@ -16,11 +16,16 @@ export function addDaysISO(offsetDays: number, baseISO?: string): string {
 }
 
 export function parseISODate(iso: string): Date {
-  const [y, m, d] = iso.split('-').map(Number);
-  return new Date(y, (m || 1) - 1, d || 1);
+  const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) {
+    const parsed = new Date(iso);
+    return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+  }
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
 }
 
 export function diffDaysFromToday(iso: string): number {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return NaN;
   const today = parseISODate(getTodayISO());
   const target = parseISODate(iso);
   const ms = target.getTime() - today.getTime();
@@ -30,6 +35,7 @@ export function diffDaysFromToday(iso: string): number {
 export function formatShortDate(iso?: string): string {
   if (!iso) return '—';
   const diff = diffDaysFromToday(iso);
+  if (Number.isNaN(diff)) return '—';
   if (diff === 0) return 'Today';
   if (diff === 1) return 'Tomorrow';
   if (diff === -1) return 'Yesterday';
@@ -42,6 +48,7 @@ export function formatDueLabel(iso: string, status: 'paid' | 'unpaid'): string {
     return `Due ${formatShortDate(iso)}`;
   }
   const diff = diffDaysFromToday(iso);
+  if (Number.isNaN(diff)) return 'Due —';
   if (diff === 0) return 'Due today';
   if (diff === 1) return 'Due tomorrow';
   if (diff < 0) return `${Math.abs(diff)}d overdue`;
@@ -51,6 +58,7 @@ export function formatDueLabel(iso: string, status: 'paid' | 'unpaid'): string {
 export function formatFullDate(iso?: string): string {
   if (!iso) return '—';
   const d = parseISODate(iso);
+  if (Number.isNaN(d.getTime())) return '—';
   return d.toLocaleDateString('en-IN', {
     day: 'numeric',
     month: 'short',
@@ -85,7 +93,9 @@ export function computeBillValidity(
 }
 
 export function formatTimeAgo(timestamp: string): string {
-  const diffMs = Date.now() - new Date(timestamp).getTime();
+  const t = new Date(timestamp).getTime();
+  if (Number.isNaN(t)) return '—';
+  const diffMs = Date.now() - t;
   const mins = Math.floor(diffMs / 60000);
   if (mins < 1) return 'Just now';
   if (mins < 60) return `${mins}m ago`;

@@ -1,6 +1,10 @@
 import pg from 'pg';
 import { config } from './config.js';
 
+// Keep PostgreSQL DATE (OID 1082) columns as raw 'YYYY-MM-DD' strings
+// instead of JS Date objects (prevents String(date).slice(0,10) -> "Wed Dec 30").
+pg.types.setTypeParser(1082, (val: string) => val);
+
 const { Pool } = pg;
 
 export const pool = new Pool({

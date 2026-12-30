@@ -1,10 +1,11 @@
 export function formatCurrency(amount: number, symbol = '₹'): string {
   const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
+  const abs = Math.abs(safe);
   const formatted =
     symbol === '₹'
-      ? safe.toLocaleString('en-IN')
-      : safe.toLocaleString('en-US');
-  return `${symbol}${formatted}`;
+      ? abs.toLocaleString('en-IN')
+      : abs.toLocaleString('en-US');
+  return `${safe < 0 ? '-' : ''}${symbol}${formatted}`;
 }
 
 export function getInitials(name: string): string {
@@ -30,8 +31,8 @@ export function derivePrefix(name: string, fallback = 'INV'): string {
 }
 
 export function percent(part: number, total: number): number {
-  if (total <= 0) return 0;
-  return Math.min(100, Math.round((part / total) * 100));
+  if (!Number.isFinite(part) || !Number.isFinite(total) || total <= 0) return 0;
+  return Math.max(0, Math.min(100, Math.round((part / total) * 100)));
 }
 
 const ONES = [
@@ -94,6 +95,7 @@ function currencyWord(symbol: string): string {
 }
 
 export function amountInWords(amount: number, symbol = '₹'): string {
+  if (!Number.isFinite(amount)) return `Zero ${currencyWord(symbol)} Only`;
   let n = Math.max(0, Math.round(amount));
   if (n === 0) return `Zero ${currencyWord(symbol)} Only`;
 

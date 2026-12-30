@@ -21,5 +21,6 @@ export const API_CONFIG = {
   baseUrl: rawUrl,
   timeoutMs: 12000,
   isConfigured:
-    !rawUrl.includes('<YOUR_DOMAIN>') && rawUrl.startsWith('https://'),
+    !rawUrl.includes('<YOUR_DOMAIN>') &&
+    (__DEV__ ? /^https?:\/\/.+/.test(rawUrl) : /^https:\/\/.+/.test(rawUrl)),
 } as const;

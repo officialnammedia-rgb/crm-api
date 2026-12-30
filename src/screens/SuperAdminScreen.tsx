@@ -360,11 +360,11 @@ export const SuperAdminScreen: React.FC = () => {
       if (filter !== 'all' && t.status !== filter) return false;
       if (!q) return true;
       return (
-        t.settings.businessName.toLowerCase().includes(q) ||
-        t.settings.ownerName.toLowerCase().includes(q) ||
-        t.settings.ownerPhone.toLowerCase().includes(q) ||
-        (t.settings.ownerEmail || '').toLowerCase().includes(q) ||
-        t.settings.city.toLowerCase().includes(q)
+        (t.settings?.businessName || '').toLowerCase().includes(q) ||
+        (t.settings?.ownerName || '').toLowerCase().includes(q) ||
+        (t.settings?.ownerPhone || '').toLowerCase().includes(q) ||
+        (t.settings?.ownerEmail || '').toLowerCase().includes(q) ||
+        (t.settings?.city || '').toLowerCase().includes(q)
       );
     });
   }, [tenants, filter, query]);
@@ -379,8 +379,13 @@ export const SuperAdminScreen: React.FC = () => {
 
   const handleDeleteTenant = (id: string, name: string) => {
     if (Platform.OS === 'web') {
-      deleteTenant(id);
-      setSelectedTenantId(null);
+      const ok =
+        typeof window !== 'undefined' &&
+        window.confirm(`Remove ${name} and all its workspace data permanently?`);
+      if (ok) {
+        deleteTenant(id);
+        setSelectedTenantId(null);
+      }
       return;
     }
     Alert.alert(
@@ -976,9 +981,9 @@ export const SuperAdminScreen: React.FC = () => {
               <DetailRow
                 label="Billing"
                 value={
-                  selectedTenant.mandate.authAmount === 0
+                  (selectedTenant.mandate?.authAmount ?? 0) === 0
                     ? 'Manual UPI · Full access'
-                    : `${selectedTenant.mandate.status.replace('_', ' ').toUpperCase()} (${selectedTenant.mandate.mandateId})`
+                    : `${(selectedTenant.mandate?.status || 'active').replace('_', ' ').toUpperCase()} (${selectedTenant.mandate?.mandateId || '—'})`
                 }
                 textColor={palette.text}
                 mutedColor={subtleText}
@@ -988,7 +993,7 @@ export const SuperAdminScreen: React.FC = () => {
                 label="Renewal Date"
                 value={formatFullDate(
                   selectedTenant.renewalDate ||
-                    selectedTenant.mandate.nextDebitDate
+                    selectedTenant.mandate?.nextDebitDate
                 )}
                 textColor={palette.text}
                 mutedColor={subtleText}
@@ -1297,10 +1302,6 @@ export const SuperAdminScreen: React.FC = () => {
               onPress={async () => {
                 setSettingsBusy(true);
                 const name = platformNameDraft.trim() || 'Next 19';
-                updateSuperAdminConfig({
-                  platformName: name,
-                  phone: adminPhoneDraft.trim() || superAdmin.phone,
-                });
                 const res = await updatePlatformBilling({
                   platformName: name,
                   upiId: upiIdDraft.trim(),
@@ -1308,7 +1309,13 @@ export const SuperAdminScreen: React.FC = () => {
                   whatsapp: waDraft.trim(),
                 });
                 setSettingsBusy(false);
-                if (res.ok) setSettingsOpen(false);
+                if (res.ok) {
+                  updateSuperAdminConfig({
+                    platformName: name,
+                    phone: adminPhoneDraft.trim() || superAdmin.phone,
+                  });
+                  setSettingsOpen(false);
+                }
               }}
               style={[
                 styles.primarySheetBtn,
@@ -1333,14 +1340,14 @@ export const SuperAdminScreen: React.FC = () => {
                       upiPayeeDraft.trim() ||
                       platformNameDraft.trim() ||
                       'Next 19',
-                    amount: 2699,
+                    amount: platformBilling.planPrices?.[3] ?? 2699,
                     note: platformNameDraft.trim() || 'Next 19',
                   })}
                   size={132}
                   bgColor={isDark ? '#F7F7F9' : '#FFFFFF'}
                 />
                 <Text style={{ fontSize: 12, color: subtleText }}>
-                  Live preview · 3M Popular (₹2,699)
+                  Live preview · 3M Popular ({formatCurrency(platformBilling.planPrices?.[3] ?? 2699, '₹')})
                 </Text>
               </View>
             </HairlineCard>

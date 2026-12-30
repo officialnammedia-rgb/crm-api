@@ -57,6 +57,18 @@ export const CollectorDetailModal: React.FC<CollectorDetailModalProps> = ({
   const collector = collectorId ? getCollector(collectorId) : undefined;
 
   useEffect(() => {
+    setTab('overview');
+    setSettleAmount('');
+    setSettleNote('');
+  }, [collectorId]);
+
+  useEffect(() => {
+    if (!isAdmin && tab === 'activity') {
+      setTab('overview');
+    }
+  }, [isAdmin, tab]);
+
+  useEffect(() => {
     if (!collectorId || !isAdmin || !collector) {
       setActivityRows([]);
       return;

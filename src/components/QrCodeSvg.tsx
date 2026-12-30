@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import Svg, { Rect } from 'react-native-svg';
 import QRCode from 'qrcode';
 import { colors, radius } from '../theme/tokens';
@@ -23,22 +23,48 @@ export const QrCodeSvg: React.FC<QrCodeSvgProps> = ({
   frameRadius = radius.lg,
   borderColor = colors.border,
 }) => {
-  const { modules, moduleCount } = useMemo(() => {
-    const qr = QRCode.create(value || 'payment', {
-      errorCorrectionLevel: 'M',
-    });
-    const count = qr.modules.size;
-    const data = qr.modules.data;
-    const coords: { x: number; y: number }[] = [];
-    for (let y = 0; y < count; y += 1) {
-      for (let x = 0; x < count; x += 1) {
-        if (data[y * count + x]) {
-          coords.push({ x, y });
+  const { modules, moduleCount, failed } = useMemo(() => {
+    try {
+      const qr = QRCode.create(value || 'payment', {
+        errorCorrectionLevel: 'M',
+      });
+      const count = qr.modules.size;
+      const data = qr.modules.data;
+      const coords: { x: number; y: number }[] = [];
+      for (let y = 0; y < count; y += 1) {
+        for (let x = 0; x < count; x += 1) {
+          if (data[y * count + x]) {
+            coords.push({ x, y });
+          }
         }
       }
+      return { modules: coords, moduleCount: count, failed: false };
+    } catch {
+      return { modules: [], moduleCount: 0, failed: true };
     }
-    return { modules: coords, moduleCount: count };
   }, [value]);
+
+  if (failed || moduleCount === 0) {
+    return (
+      <View
+        style={[
+          styles.frame,
+          {
+            width: size + padding * 2,
+            height: size + padding * 2,
+            backgroundColor: bgColor,
+            padding,
+            borderRadius: frameRadius,
+            borderColor,
+          },
+        ]}
+      >
+        <Text style={{ fontSize: 12, color: '#6B7280', textAlign: 'center' }}>
+          QR unavailable
+        </Text>
+      </View>
+    );
+  }
 
   const cellSize = size / moduleCount;
 

@@ -63,7 +63,8 @@ export const config = {
   paymentsEnabled: process.env.PAYMENTS_ENABLED === 'true',
 
   // OTP Delivery (Resend Email OTP recommended — free 100/day, 3,000/mo!)
-  otpSandboxMode: process.env.OTP_SANDBOX_MODE === 'true',
+  otpSandboxMode:
+    process.env.OTP_SANDBOX_MODE === 'true' && process.env.NODE_ENV !== 'production',
   otpChannel: (process.env.OTP_CHANNEL || 'email') as 'email' | 'sms',
   resendApiKey: process.env.RESEND_API_KEY || '',
   resendFromEmail: process.env.RESEND_FROM_EMAIL || 'Next 19 <otp@namankumar.dev>',

@@ -68,11 +68,11 @@ export function useCountUp(target: number, durationMs = 640): number {
       const elapsed = Date.now() - startedAt;
       const t = Math.min(1, elapsed / durationMs);
       const eased = 1 - Math.pow(1 - t, 4);
-      setDisplay(Math.round(startVal + (endVal - startVal) * eased));
+      const nextVal = Math.round(startVal + (endVal - startVal) * eased);
+      prevRef.current = nextVal;
+      setDisplay(nextVal);
       if (t < 1) {
         raf = requestAnimationFrame(tick);
-      } else {
-        prevRef.current = endVal;
       }
     };
     raf = requestAnimationFrame(tick);

@@ -38,11 +38,32 @@ async function renderBillPngBlobOnWeb(
   ctx.scale(scale, scale);
 
   const brand = settings.brandColor || '#1F2421';
-  const subtotal =
-    bill.discountAmount && bill.discountAmount > 0 && bill.baseAmount
-      ? bill.baseAmount
-      : bill.amount;
   const discount = bill.discountAmount ?? 0;
+  const taxRate = bill.taxRate ?? (settings.gstEnabled ? settings.taxRate : 0);
+  const taxLabel = bill.taxLabel ?? settings.taxLabel ?? 'GST';
+  const taxInclusive = bill.taxInclusive ?? settings.taxInclusive;
+  const hasGst = Boolean(
+    (bill.taxAmount && bill.taxAmount > 0 && taxRate > 0) ||
+      (settings.gstEnabled && taxRate > 0)
+  );
+  const computedTax =
+    bill.taxAmount !== undefined
+      ? bill.taxAmount
+      : hasGst
+      ? taxInclusive
+        ? Math.round((bill.amount * taxRate) / (100 + taxRate))
+        : Math.round((bill.amount * taxRate) / 100)
+      : 0;
+  const preTaxNet = hasGst ? Math.max(0, bill.amount - computedTax) : bill.amount;
+  const rawBase = discount > 0 && bill.baseAmount ? bill.baseAmount : undefined;
+  const subtotal = Math.max(
+    preTaxNet,
+    rawBase
+      ? taxInclusive && taxRate > 0
+        ? Math.round(rawBase / (1 + taxRate / 100))
+        : rawBase
+      : preTaxNet + discount
+  );
   const monthlyRate =
     bill.termMonths > 0 ? Math.round(subtotal / bill.termMonths) : subtotal;
   const isPaid = bill.status === 'paid';
@@ -358,6 +379,26 @@ async function renderBillPngBlobOnWeb(
     ctx.font = `600 15px ${font}`;
     ctx.fillText(
       `-${formatCurrency(discount, settings.currencySymbol)}`,
+      W - pad,
+      tty
+    );
+    tty += 28;
+  }
+
+  if (hasGst && computedTax > 0) {
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#6B7280';
+    ctx.font = `400 14.5px ${font}`;
+    ctx.fillText(
+      `${taxLabel} (${taxRate}%${taxInclusive ? ' incl.' : ''})`,
+      tx,
+      tty
+    );
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#111315';
+    ctx.font = `600 15px ${font}`;
+    ctx.fillText(
+      formatCurrency(computedTax, settings.currencySymbol),
       W - pad,
       tty
     );

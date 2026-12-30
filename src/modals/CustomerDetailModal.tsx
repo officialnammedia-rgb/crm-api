@@ -87,7 +87,17 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
     if (!customerId) {
       setClientBills([]);
       setBillFilter('all');
+      setTab('billing');
       setBillsLoading(false);
+      return;
+    }
+    setTab('billing');
+    setClientBills([]);
+    setBillFilter('all');
+  }, [customerId]);
+
+  useEffect(() => {
+    if (!customerId) {
       return;
     }
     let active = true;
@@ -164,7 +174,10 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
 
   const handleDelete = () => {
     if (Platform.OS === 'web') {
-      if (deleteCustomer(customer.id)) onClose();
+      const ok =
+        typeof window !== 'undefined' &&
+        window.confirm(`Remove ${customer.name} (${customer.userId}) permanently?`);
+      if (ok && deleteCustomer(customer.id)) onClose();
       return;
     }
     Alert.alert(

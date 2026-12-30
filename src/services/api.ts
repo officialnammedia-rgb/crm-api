@@ -53,6 +53,9 @@ export async function apiRequest<T = any>(
     try {
       json = text ? JSON.parse(text) : null;
     } catch {
+      if (res.ok) {
+        throw new ApiError('Unexpected server response format.', res.status);
+      }
       json = null;
     }
 

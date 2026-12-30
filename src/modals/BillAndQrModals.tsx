@@ -39,7 +39,7 @@ export const BillReceiptModal: React.FC<{
   const { settings, getBill } = useCRM();
   const invoiceRef = useRef<React.ComponentRef<typeof View>>(null);
   const [busy, setBusy] = useState<'share' | 'download' | null>(null);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ text: string; isError: boolean } | null>(null);
 
   useEffect(() => {
     setFeedback(null);
@@ -60,9 +60,9 @@ export const BillReceiptModal: React.FC<{
     });
     setBusy(null);
     if (!res.ok) {
-      setFeedback(res.message ?? 'Could not export image');
+      setFeedback({ text: res.message ?? 'Could not export image', isError: true });
     } else if (res.method === 'download') {
-      setFeedback(res.message ?? 'Bill image saved as PNG');
+      setFeedback({ text: res.message ?? 'Bill image saved as PNG', isError: false });
     }
   };
 
@@ -76,7 +76,14 @@ export const BillReceiptModal: React.FC<{
       footer={
         <View style={{ gap: 8 }}>
           {feedback ? (
-            <Text style={styles.exportFeedback}>{feedback}</Text>
+            <Text
+              style={[
+                styles.exportFeedback,
+                feedback.isError && { color: colors.unpaidText },
+              ]}
+            >
+              {feedback.text}
+            </Text>
           ) : null}
           <TouchableOpacity
             onPress={() => handleExport('share')}
@@ -134,12 +141,15 @@ export const PaymentQrModal: React.FC<{
 
   if (!customer) return null;
 
-  const upiUri = buildUpiUri({
-    upiId: settings.upiId || 'isp@upi',
-    payeeName: settings.upiPayeeName || settings.businessName,
-    amount: customer.monthlyAmount,
-    note: `${customer.userId} ${plan?.name ?? 'Bill'}`,
-  });
+  const hasUpi = Boolean(settings.upiId && settings.upiId.trim());
+  const upiUri = hasUpi
+    ? buildUpiUri({
+        upiId: settings.upiId.trim(),
+        payeeName: settings.upiPayeeName || settings.businessName,
+        amount: customer.monthlyAmount,
+        note: `${customer.userId} ${plan?.name ?? 'Bill'}`,
+      })
+    : '';
 
   const handleMarkOnlinePaid = () => {
     const bill = markCustomerPaid(customer.id, 'online');
@@ -157,14 +167,16 @@ export const PaymentQrModal: React.FC<{
       subtitle={`${customer.name} · ${customer.userId}`}
       footer={
         <View style={{ gap: 8 }}>
-          <TouchableOpacity
-            onPress={() => sendFollowUpOnWhatsApp(customer.id, true)}
-            activeOpacity={0.82}
-            style={styles.waBtn}
-          >
-            <Feather name="send" size={15} color={colors.textInverse} />
-            <Text style={styles.waBtnText}>Send QR & reminder via WhatsApp</Text>
-          </TouchableOpacity>
+          {hasUpi && customer.status === 'unpaid' ? (
+            <TouchableOpacity
+              onPress={() => sendFollowUpOnWhatsApp(customer.id, true)}
+              activeOpacity={0.82}
+              style={styles.waBtn}
+            >
+              <Feather name="send" size={15} color={colors.textInverse} />
+              <Text style={styles.waBtnText}>Send QR & reminder via WhatsApp</Text>
+            </TouchableOpacity>
+          ) : null}
           {can('collect_online') && customer.status === 'unpaid' ? (
             <TouchableOpacity
               onPress={handleMarkOnlinePaid}
@@ -179,7 +191,19 @@ export const PaymentQrModal: React.FC<{
       }
     >
       <View style={styles.qrCenter}>
-        <QrCodeSvg value={upiUri} size={196} />
+        {hasUpi ? (
+          <QrCodeSvg value={upiUri} size={196} />
+        ) : (
+          <View style={{ padding: 24, alignItems: 'center', gap: 8 }}>
+            <Feather name="alert-circle" size={28} color={colors.dueText} />
+            <Text style={{ fontSize: 14, fontWeight: '600', color: colors.text, textAlign: 'center' }}>
+              UPI ID not configured
+            </Text>
+            <Text style={{ fontSize: 12.5, color: colors.textMuted, textAlign: 'center' }}>
+              Add your business UPI ID in More → Brand, Logo & UPI to generate a real payment QR.
+            </Text>
+          </View>
+        )}
         <Text style={[styles.qrAmount, typography.tabular]}>
           {formatCurrency(customer.monthlyAmount, settings.currencySymbol)}
         </Text>

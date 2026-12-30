@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
-  Dimensions,
   KeyboardAvoidingView,
   Modal,
   PanResponder,
@@ -12,50 +11,66 @@ import {
   Switch,
   Text,
   TouchableOpacity,
+  useWindowDimensions,
   View,
   ViewStyle,
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, radius, shadow, spacing, typography } from '../theme/tokens';
+import { useTheme } from '../theme/ThemeContext';
 import { ToastState } from '../types/crm';
 
 export const HairlineCard: React.FC<{
   children: React.ReactNode;
   style?: ViewStyle;
   padded?: boolean;
-}> = ({ children, style, padded = true }) => (
-  <View
-    style={[
-      styles.card,
-      padded && { padding: spacing.lg },
-      style,
-    ]}
-  >
-    {children}
-  </View>
-);
+}> = ({ children, style, padded = true }) => {
+  const { palette } = useTheme();
+  return (
+    <View
+      style={[
+        styles.card,
+        {
+          backgroundColor: palette.surface,
+          borderColor: palette.borderStrong,
+        },
+        padded && { padding: spacing.lg },
+        style,
+      ]}
+    >
+      {children}
+    </View>
+  );
+};
 
 export const SectionLabel: React.FC<{
   title: string;
   rightText?: string;
   onRightPress?: () => void;
   style?: ViewStyle;
-}> = ({ title, rightText, onRightPress, style }) => (
-  <View style={[styles.sectionRow, style]}>
-    <Text style={styles.sectionTitle}>{title}</Text>
-    {rightText ? (
-      <TouchableOpacity
-        onPress={onRightPress}
-        disabled={!onRightPress}
-        hitSlop={8}
-        activeOpacity={0.65}
-      >
-        <Text style={styles.sectionAction}>{rightText}</Text>
-      </TouchableOpacity>
-    ) : null}
-  </View>
-);
+}> = ({ title, rightText, onRightPress, style }) => {
+  const { palette } = useTheme();
+  return (
+    <View style={[styles.sectionRow, style]}>
+      <Text style={[styles.sectionTitle, { color: palette.textMuted }]}>
+        {title}
+      </Text>
+      {rightText ? (
+        <TouchableOpacity
+          onPress={onRightPress}
+          disabled={!onRightPress}
+          hitSlop={8}
+          activeOpacity={0.65}
+        >
+          <Text style={[styles.sectionAction, { color: palette.emerald }]}>
+            {rightText}
+          </Text>
+        </TouchableOpacity>
+      ) : null}
+    </View>
+  );
+};
 
 export const ThinBar: React.FC<{
   progress: number; // 0..100
@@ -95,62 +110,78 @@ export const PillChip: React.FC<{
   onPress: () => void;
   dotColor?: string;
   compact?: boolean;
-}> = ({ label, count, active = false, onPress, dotColor, compact = false }) => (
-  <TouchableOpacity
-    onPress={onPress}
-    activeOpacity={0.72}
-    style={[
-      styles.chip,
-      compact && styles.chipCompact,
-      active && styles.chipActive,
-    ]}
-  >
-    {dotColor ? (
-      <View
-        style={[
-          styles.chipDot,
-          { backgroundColor: active ? colors.textInverse : dotColor },
-        ]}
-      />
-    ) : null}
-    <Text
+}> = ({ label, count, active = false, onPress, dotColor, compact = false }) => {
+  const { isDark, palette } = useTheme();
+  return (
+    <TouchableOpacity
+      onPress={onPress}
+      activeOpacity={0.72}
       style={[
-        styles.chipText,
-        compact && { fontSize: 12.5 },
-        active && styles.chipTextActive,
+        styles.chip,
+        {
+          backgroundColor: active ? palette.text : palette.surface,
+          borderColor: active ? palette.text : palette.borderStrong,
+        },
+        compact && styles.chipCompact,
       ]}
-      numberOfLines={1}
     >
-      {label}
-    </Text>
-    {count !== undefined ? (
+      {dotColor ? (
+        <View
+          style={[
+            styles.chipDot,
+            { backgroundColor: active ? palette.textInverse : dotColor },
+          ]}
+        />
+      ) : null}
       <Text
         style={[
-          styles.chipCount,
-          typography.tabular,
-          active && styles.chipCountActive,
+          styles.chipText,
+          { color: active ? palette.textInverse : palette.textSecondary },
+          compact && { fontSize: 12.5 },
+          active && { fontWeight: '600' },
         ]}
+        numberOfLines={1}
       >
-        {count}
+        {label}
       </Text>
-    ) : null}
-  </TouchableOpacity>
-);
+      {count !== undefined ? (
+        <Text
+          style={[
+            styles.chipCount,
+            typography.tabular,
+            {
+              color: active
+                ? isDark
+                  ? 'rgba(8, 8, 10, 0.56)'
+                  : 'rgba(255, 255, 255, 0.72)'
+                : palette.textMuted,
+            },
+          ]}
+        >
+          {count}
+        </Text>
+      ) : null}
+    </TouchableOpacity>
+  );
+};
 
 export const MinimalSwitch: React.FC<{
   value: boolean;
   onValueChange: (val: boolean) => void;
   disabled?: boolean;
-}> = ({ value, onValueChange, disabled }) => (
-  <Switch
-    value={value}
-    onValueChange={onValueChange}
-    disabled={disabled}
-    trackColor={{ false: '#2C2C2E', true: colors.emerald }}
-    thumbColor="#FFFFFF"
-    ios_backgroundColor="#2C2C2E"
-  />
-);
+}> = ({ value, onValueChange, disabled }) => {
+  const { isDark, palette } = useTheme();
+  return (
+    <Switch
+      value={value}
+      onValueChange={onValueChange}
+      disabled={disabled}
+      trackColor={{ false: isDark ? '#2C2C2E' : '#E5E5EA', true: palette.emerald }}
+      thumbColor="#FFFFFF"
+      ios_backgroundColor={isDark ? '#2C2C2E' : '#E5E5EA'}
+    />
+  );
+};
 
 export const EmptyState: React.FC<{
   icon: keyof typeof Feather.glyphMap;
@@ -210,7 +241,18 @@ export const SheetModal: React.FC<{
   allowExpandFull = true,
 }) => {
   const insets = useSafeAreaInsets();
-  const winHeight = Dimensions.get('window').height;
+  const { isDark, palette } = useTheme();
+  const { height: winHeight } = useWindowDimensions();
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const wasVisibleRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const parsedRatio = useMemo(() => {
     if (initialHeightRatio) return initialHeightRatio;
@@ -246,7 +288,7 @@ export const SheetModal: React.FC<{
   };
 
   useEffect(() => {
-    if (visible) {
+    if (visible && !wasVisibleRef.current) {
       isExpandedRef.current = false;
       setIsFull(false);
       heightAnim.setValue(0);
@@ -265,8 +307,11 @@ export const SheetModal: React.FC<{
           useNativeDriver: true,
         }),
       ]).start();
+    } else if (visible && wasVisibleRef.current) {
+      heightAnim.setValue(isExpandedRef.current ? fullHeight : defaultHeight);
     }
-  }, [visible, defaultHeight]);
+    wasVisibleRef.current = visible;
+  }, [visible, defaultHeight, fullHeight]);
 
   const closeAnimated = () => {
     Animated.parallel([
@@ -280,7 +325,9 @@ export const SheetModal: React.FC<{
         duration: 180,
         useNativeDriver: true,
       }),
-    ]).start(() => onClose());
+    ]).start(() => {
+      if (mountedRef.current) onCloseRef.current();
+    });
   };
 
   const panResponder = useMemo(
@@ -354,7 +401,7 @@ export const SheetModal: React.FC<{
         style={styles.sheetRoot}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <Animated.View style={[styles.sheetBackdrop, { opacity: backdropAnim }]}>
+        <Animated.View style={[styles.sheetBackdrop, { opacity: backdropAnim, backgroundColor: palette.overlay }]}>
           <Pressable style={StyleSheet.absoluteFill} onPress={closeAnimated} />
         </Animated.View>
 
@@ -362,6 +409,8 @@ export const SheetModal: React.FC<{
           style={[
             styles.sheetContainer,
             {
+              backgroundColor: palette.bg,
+              borderColor: palette.borderStrong,
               height: heightAnim,
               borderTopLeftRadius: isFull ? 0 : radius.xl,
               borderTopRightRadius: isFull ? 0 : radius.xl,
@@ -371,7 +420,16 @@ export const SheetModal: React.FC<{
           ]}
         >
           {/* Draggable top zone (grabber + header) */}
-          <View {...panResponder.panHandlers} style={styles.sheetDragZone}>
+          <View
+            {...panResponder.panHandlers}
+            style={[
+              styles.sheetDragZone,
+              {
+                backgroundColor: palette.surface,
+                borderBottomColor: palette.border,
+              },
+            ]}
+          >
             <TouchableOpacity
               onPress={toggleDetent}
               activeOpacity={0.7}
@@ -381,16 +439,31 @@ export const SheetModal: React.FC<{
               }
               style={styles.grabberWrap}
             >
-              <View style={styles.sheetHandle} />
+              <View
+                style={[
+                  styles.sheetHandle,
+                  {
+                    backgroundColor: isDark
+                      ? 'rgba(235, 235, 245, 0.28)'
+                      : 'rgba(17, 19, 21, 0.22)',
+                  },
+                ]}
+              />
             </TouchableOpacity>
 
             <View style={styles.sheetHeader}>
               <View style={{ flex: 1 }}>
-                <Text style={styles.sheetTitle} numberOfLines={1}>
+                <Text
+                  style={[styles.sheetTitle, { color: palette.text }]}
+                  numberOfLines={1}
+                >
                   {title}
                 </Text>
                 {subtitle ? (
-                  <Text style={styles.sheetSubtitle} numberOfLines={1}>
+                  <Text
+                    style={[styles.sheetSubtitle, { color: palette.textMuted }]}
+                    numberOfLines={1}
+                  >
                     {subtitle}
                   </Text>
                 ) : null}
@@ -398,12 +471,12 @@ export const SheetModal: React.FC<{
               {headerRight}
               <TouchableOpacity
                 onPress={closeAnimated}
-                style={styles.closeBtn}
+                style={[styles.closeBtn, { backgroundColor: palette.surfaceMuted }]}
                 hitSlop={10}
                 activeOpacity={0.7}
                 accessibilityLabel="Close"
               >
-                <Feather name="x" size={17} color={colors.textSecondary} />
+                <Feather name="x" size={17} color={palette.textSecondary} />
               </TouchableOpacity>
             </View>
           </View>
@@ -420,7 +493,11 @@ export const SheetModal: React.FC<{
             <View
               style={[
                 styles.sheetFooter,
-                { paddingBottom: Math.max(insets.bottom, 14) },
+                {
+                  backgroundColor: palette.surface,
+                  borderTopColor: palette.border,
+                  paddingBottom: Math.max(insets.bottom, 14),
+                },
               ]}
             >
               {footer}
@@ -440,28 +517,38 @@ export const SegmentedTabs = <T extends string>({
   items: { key: T; label: string }[];
   value: T;
   onChange: (key: T) => void;
-}) => (
-  <View style={styles.segTrack}>
-    {items.map((item) => {
-      const active = item.key === value;
-      return (
-        <TouchableOpacity
-          key={item.key}
-          onPress={() => onChange(item.key)}
-          activeOpacity={0.78}
-          style={[styles.segItem, active && styles.segItemActive]}
-        >
-          <Text
-            style={[styles.segLabel, active && styles.segLabelActive]}
-            numberOfLines={1}
+}) => {
+  const { palette } = useTheme();
+  return (
+    <View style={[styles.segTrack, { backgroundColor: palette.surfaceMuted }]}>
+      {items.map((item) => {
+        const active = item.key === value;
+        return (
+          <TouchableOpacity
+            key={item.key}
+            onPress={() => onChange(item.key)}
+            activeOpacity={0.78}
+            style={[
+              styles.segItem,
+              active && [styles.segItemActive, { backgroundColor: palette.surface }],
+            ]}
           >
-            {item.label}
-          </Text>
-        </TouchableOpacity>
-      );
-    })}
-  </View>
-);
+            <Text
+              style={[
+                styles.segLabel,
+                { color: active ? palette.text : palette.textMuted },
+                active && { fontWeight: '600' },
+              ]}
+              numberOfLines={1}
+            >
+              {item.label}
+            </Text>
+          </TouchableOpacity>
+        );
+      })}
+    </View>
+  );
+};
 
 export const ToastBar: React.FC<{
   toast: ToastState | null;

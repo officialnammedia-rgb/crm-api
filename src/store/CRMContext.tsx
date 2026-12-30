@@ -409,7 +409,14 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const collectorsRef = useRef<Collector[]>([]);
   const otpChallengesRef = useRef<Map<string, PendingOtpChallenge>>(new Map());
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
   const lockoutMapRef = useRef<Map<string, number>>(new Map());
   const billHistoryCacheRef = useRef<Map<string, Bill>>(new Map());
   const lastSyncAtRef = useRef<number>(Date.now());
@@ -485,10 +492,41 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
     []
   );
 
+  const resetSessionState = useCallback(() => {
+    setSession(null);
+    setImpersonatingTenantId(null);
+    setLockedByBiometrics(false);
+    setActiveRoleState({ type: 'admin' });
+    setAuditLogs([]);
+    setBillingState({
+      mode: 'active',
+      renewalDate: null,
+      daysPastDue: 0,
+      graceDaysLeft: 7,
+      daysUntilRenewal: 30,
+    });
+    if (API_CONFIG.isConfigured) {
+      setTenants([]);
+    }
+    pendingSessionRef.current = null;
+    billHistoryCacheRef.current.clear();
+    otpChallengesRef.current.clear();
+    lockoutMapRef.current.clear();
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast(null);
+    Promise.all([
+      secureDeleteItem(SECURE_SESSION_KEY).catch(() => { }),
+      secureDeleteItem(SECURE_JWT_KEY).catch(() => { }),
+    ]).catch(() => { });
+  }, []);
+
   // Helper: refresh strictly scoped state from the live PostgreSQL API
   const syncFromRemote = useCallback(
-    async (role: AuthSession['role'], tokenOverride?: string) => {
-      if (!API_CONFIG.isConfigured) return;
+    async (
+      role: AuthSession['role'],
+      tokenOverride?: string
+    ): Promise<{ ok: boolean; error?: string; status?: number }> => {
+      if (!API_CONFIG.isConfigured) return { ok: true };
       try {
         if (role === 'superadmin') {
           const res = await api.fetchAdminTenants(tokenOverride);
@@ -505,18 +543,20 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
           if (mapped.platformBilling) setPlatformBilling(mapped.platformBilling);
         }
         lastSyncAtRef.current = Date.now();
+        return { ok: true };
       } catch (err) {
-        if (err instanceof ApiError && err.status === 401) {
-          setSession(null);
-          setImpersonatingTenantId(null);
-          await Promise.all([
-            secureDeleteItem(SECURE_SESSION_KEY).catch(() => {}),
-            secureDeleteItem(SECURE_JWT_KEY).catch(() => {}),
-          ]);
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          resetSessionState();
+          return { ok: false, status: err.status, error: err.message };
         }
+        return {
+          ok: false,
+          status: err instanceof ApiError ? err.status : 0,
+          error: err instanceof Error ? err.message : 'Could not load workspace.',
+        };
       }
     },
-    []
+    [resetSessionState]
   );
 
   // Hydrate data + encrypted session from SecureStore
@@ -571,8 +611,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
             }
           } else {
             await Promise.all([
-              secureDeleteItem(SECURE_SESSION_KEY).catch(() => {}),
-              secureDeleteItem(SECURE_JWT_KEY).catch(() => {}),
+              secureDeleteItem(SECURE_SESSION_KEY).catch(() => { }),
+              secureDeleteItem(SECURE_JWT_KEY).catch(() => { }),
             ]);
           }
         }
@@ -610,7 +650,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
       AsyncStorage.setItem(
         DATA_STORAGE_KEY,
         JSON.stringify({ securityPrefs })
-      ).catch(() => {});
+      ).catch(() => { });
       return;
     }
     const payload: PersistedRoot = {
@@ -619,16 +659,16 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
       auditLogs,
       securityPrefs,
     };
-    AsyncStorage.setItem(DATA_STORAGE_KEY, JSON.stringify(payload)).catch(() => {});
+    AsyncStorage.setItem(DATA_STORAGE_KEY, JSON.stringify(payload)).catch(() => { });
   }, [hydrated, tenants, superAdmin, auditLogs, securityPrefs]);
 
   // Persist session strictly inside SecureStore (Keychain / Keystore)
   useEffect(() => {
     if (!hydrated) return;
     if (session) {
-      secureSetItem(SECURE_SESSION_KEY, JSON.stringify(session)).catch(() => {});
+      secureSetItem(SECURE_SESSION_KEY, JSON.stringify(session)).catch(() => { });
     } else {
-      secureDeleteItem(SECURE_SESSION_KEY).catch(() => {});
+      secureDeleteItem(SECURE_SESSION_KEY).catch(() => { });
     }
   }, [hydrated, session]);
 
@@ -693,6 +733,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
   const areas = activeTenant.areas;
   const plans = activeTenant.plans;
   const collectors = activeTenant.collectors;
+  collectorsRef.current = collectors;
   const customers = activeTenant.customers;
   const bills = activeTenant.bills;
   const payments = activeTenant.payments;
@@ -829,7 +870,13 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
             remote.session.role === 'collector' && remote.session.collectorId
               ? { type: 'collector', collectorId: remote.session.collectorId }
               : { type: 'admin' };
-          await syncFromRemote(remote.session.role, remote.token);
+          const syncRes = await syncFromRemote(remote.session.role, remote.token);
+          if (!syncRes.ok) {
+            return {
+              ok: false,
+              error: syncRes.error || 'Could not load your workspace. Try again.',
+            };
+          }
           hapticSuccess();
           if (options?.deferSession) {
             pendingSessionRef.current = { session: nextSession, role: nextRole };
@@ -997,7 +1044,13 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
             otpCode: otpCode.trim(),
           });
           await secureSetItem(SECURE_JWT_KEY, remote.token);
-          await syncFromRemote('admin', remote.token);
+          const syncRes = await syncFromRemote('admin', remote.token);
+          if (!syncRes.ok) {
+            return {
+              ok: false,
+              error: syncRes.error || 'Account created, but workspace failed to load. Please sign in.',
+            };
+          }
           const nextSession: AuthSession = {
             authenticated: true,
             sessionToken: remote.token,
@@ -1089,19 +1142,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const logout = useCallback(async () => {
     hapticLight();
-    if (session) {
-      appendAudit('Signed out', session.role, maskPhone(session.phone), session.tenantId);
-    }
-    setImpersonatingTenantId(null);
-    setLockedByBiometrics(false);
-    setSession(null);
-    setActiveRoleState({ type: 'admin' });
-    billHistoryCacheRef.current.clear();
-    await Promise.all([
-      secureDeleteItem(SECURE_SESSION_KEY).catch(() => {}),
-      secureDeleteItem(SECURE_JWT_KEY).catch(() => {}),
-    ]);
-  }, [appendAudit, session]);
+    resetSessionState();
+  }, [resetSessionState]);
 
   const unlockWithBiometrics = useCallback(async () => {
     const ok = await authenticateBiometric('Unlock your ISP workspace');
@@ -1158,10 +1200,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
   const handleRemoteError = useCallback(
     (err: unknown) => {
       if (err instanceof ApiError && err.status === 401) {
-        setSession(null);
-        setImpersonatingTenantId(null);
-        secureDeleteItem(SECURE_SESSION_KEY).catch(() => {});
-        secureDeleteItem(SECURE_JWT_KEY).catch(() => {});
+        resetSessionState();
         showToast('Session expired. Please sign in again.');
         return;
       }
@@ -1169,7 +1208,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
         err instanceof Error ? err.message : 'Sync failed — check connection.';
       showToast(msg);
     },
-    [showToast]
+    [resetSessionState, showToast]
   );
 
   const createTenantAdmin = useCallback(
@@ -1410,8 +1449,18 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
   const fetchCustomerBills = useCallback(
     async (customerId: string, months = 12): Promise<Bill[]> => {
       const cutoffDate = new Date();
+      const origDay = cutoffDate.getDate();
+      cutoffDate.setDate(1);
       cutoffDate.setMonth(cutoffDate.getMonth() - months);
-      const cutoffIso = cutoffDate.toISOString().slice(0, 10);
+      const maxDay = new Date(
+        cutoffDate.getFullYear(),
+        cutoffDate.getMonth() + 1,
+        0
+      ).getDate();
+      cutoffDate.setDate(Math.min(origDay, maxDay));
+      const cutoffIso = `${cutoffDate.getFullYear()}-${String(
+        cutoffDate.getMonth() + 1
+      ).padStart(2, '0')}-${String(cutoffDate.getDate()).padStart(2, '0')}`;
       const localFallback = () =>
         bills
           .filter(
@@ -1443,7 +1492,11 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
       if (!bill) return;
       const sentAt = new Date().toISOString();
       const msg = buildBillWhatsAppMessage(bill, settings);
-      await openWhatsAppChat(bill.customerPhone, msg, settings.countryCode);
+      const opened = await openWhatsAppChat(bill.customerPhone, msg, settings.countryCode);
+      if (!opened) {
+        showToast('Could not open WhatsApp on this device');
+        return;
+      }
       if (billHistoryCacheRef.current.has(billId)) {
         billHistoryCacheRef.current.set(billId, { ...bill, whatsappSentAt: sentAt });
       }
@@ -1454,7 +1507,7 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
         ),
       }));
       if (API_CONFIG.isConfigured && session?.role !== 'superadmin') {
-        api.markBillSent(billId).catch(() => {});
+        api.markBillSent(billId).catch(() => { });
       }
       showToast(`WhatsApp opened for ${bill.billNumber}`);
     },
@@ -1476,22 +1529,26 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
         settings,
         includeQrDetails: includeQr,
       });
-      await openWhatsAppChat(customer.phone, msg, settings.countryCode);
+      const opened = await openWhatsAppChat(customer.phone, msg, settings.countryCode);
+      if (!opened) {
+        showToast('Could not open WhatsApp on this device');
+        return;
+      }
       const nowIso = new Date().toISOString();
       updateTenant((t) => ({
         ...t,
         customers: t.customers.map((c) =>
           c.id === customerId
             ? {
-                ...c,
-                lastReminderSentAt: nowIso,
-                ...(includeQr ? { lastQrSentAt: nowIso } : {}),
-              }
+              ...c,
+              lastReminderSentAt: nowIso,
+              ...(includeQr ? { lastQrSentAt: nowIso } : {}),
+            }
             : c
         ),
       }));
       if (API_CONFIG.isConfigured && session?.role !== 'superadmin') {
-        api.markReminderSent(customerId, includeQr).catch(() => {});
+        api.markReminderSent(customerId, includeQr).catch(() => { });
       }
       showToast(
         includeQr
@@ -1525,33 +1582,33 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
           customers: t.customers.map((c) =>
             c.id === customerId
               ? {
-                  ...c,
-                  status: 'unpaid',
-                  paymentMode: undefined,
-                  paidDate: undefined,
-                  paidByCollectorId: undefined,
-                  latestBillId: undefined,
-                  validTill: undefined,
-                }
+                ...c,
+                status: 'unpaid',
+                paymentMode: undefined,
+                paidDate: undefined,
+                paidByCollectorId: undefined,
+                latestBillId: undefined,
+                validTill: undefined,
+              }
               : c
           ),
           bills: voidedBillId
             ? t.bills.map((b) =>
-                b.id === voidedBillId ? { ...b, status: 'void' } : b
-              )
+              b.id === voidedBillId ? { ...b, status: 'void' } : b
+            )
             : t.bills,
           collectors: wasOffline
             ? t.collectors.map((col) =>
-                col.id === paidColId
-                  ? {
-                      ...col,
-                      unsettledCash: Math.max(
-                        0,
-                        col.unsettledCash - prev.monthlyAmount
-                      ),
-                    }
-                  : col
-              )
+              col.id === paidColId
+                ? {
+                  ...col,
+                  unsettledCash: Math.max(
+                    0,
+                    col.unsettledCash - prev.monthlyAmount
+                  ),
+                }
+                : col
+            )
             : t.collectors,
           payments:
             idx === -1
@@ -1585,31 +1642,55 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
       showToast(`${prev.userId} reverted to unpaid`, {
         actionLabel: 'Undo',
         onAction: () => {
+          const prevPaidMode = prev.paymentMode ?? 'offline';
+          const restoredAmount = computeTaxForAmount(prev.monthlyAmount, settings).finalAmount;
           updateTenant((t) => ({
             ...t,
             customers: t.customers.map((c) => (c.id === customerId ? prev : c)),
             bills: voidedBillId
               ? t.bills.map((b) =>
-                  b.id === voidedBillId ? { ...b, status: 'paid' } : b
-                )
+                b.id === voidedBillId ? { ...b, status: 'paid' } : b
+              )
               : t.bills,
             collectors: wasOffline
               ? t.collectors.map((col) =>
-                  col.id === paidColId
-                    ? {
-                        ...col,
-                        unsettledCash: col.unsettledCash + prev.monthlyAmount,
-                      }
-                    : col
-                )
+                col.id === paidColId
+                  ? {
+                    ...col,
+                    unsettledCash: col.unsettledCash + restoredAmount,
+                  }
+                  : col
+              )
               : t.collectors,
           }));
+          if (API_CONFIG.isConfigured && session?.role !== 'superadmin') {
+            api
+              .payCustomer(customerId, {
+                mode: prevPaidMode,
+                amountOverride: prev.monthlyAmount,
+                termMonthsOverride: prev.termMonths,
+              })
+              .then(() => syncFromRemote(session!.role))
+              .catch(handleRemoteError);
+          }
           dismissToast();
         },
       });
       return true;
     },
-    [activeTenant.id, appendAudit, can, customers, dismissToast, session, showToast, updateTenant]
+    [
+      activeTenant.id,
+      appendAudit,
+      can,
+      customers,
+      dismissToast,
+      handleRemoteError,
+      session,
+      settings,
+      showToast,
+      syncFromRemote,
+      updateTenant,
+    ]
   );
 
   const markCustomerPaid = useCallback(
@@ -1647,8 +1728,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
         options?.termMonthsOverride ?? target.termMonths ?? 1;
       const nextAmount =
         options?.amountOverride !== undefined &&
-        Number.isFinite(options.amountOverride) &&
-        options.amountOverride > 0
+          Number.isFinite(options.amountOverride) &&
+          options.amountOverride > 0
           ? Math.round(options.amountOverride)
           : target.monthlyAmount;
       const hasValueChange =
@@ -1681,88 +1762,92 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
 
       const bill: Bill = existingBill
         ? {
-            ...existingBill,
-            mode,
-            collectorId,
-            collectorName: col?.name ?? settings.ownerName,
-            termMonths: nextTerm,
-            amount: taxInfo.finalAmount,
-            baseAmount: discountAmount > 0 ? baseAmount : undefined,
-            discountAmount: discountAmount > 0 ? discountAmount : undefined,
-            taxLabel: taxInfo.taxLabel,
-            taxRate: taxInfo.taxRate,
-            taxAmount: taxInfo.taxAmount,
-            taxInclusive: taxInfo.taxInclusive,
-            validFrom: validity.validFrom,
-            validTill: validity.validTill,
-          }
+          ...existingBill,
+          mode,
+          collectorId,
+          collectorName: col?.name ?? settings.ownerName,
+          termMonths: nextTerm,
+          amount: taxInfo.finalAmount,
+          baseAmount: discountAmount > 0 ? baseAmount : undefined,
+          discountAmount: discountAmount > 0 ? discountAmount : undefined,
+          taxLabel: taxInfo.taxLabel,
+          taxRate: taxInfo.taxRate,
+          taxAmount: taxInfo.taxAmount,
+          taxInclusive: taxInfo.taxInclusive,
+          validFrom: validity.validFrom,
+          validTill: validity.validTill,
+        }
         : {
-            id: makeId('bill'),
-            tenantId: activeTenant.id,
-            billNumber: `${settings.billPrefix}-${settings.nextBillNumber}`,
-            customerId: target.id,
-            customerUserId: target.userId,
-            customerName: target.name,
-            customerPhone: target.phone,
-            customerAddress: target.address,
-            areaName: area?.name ?? 'Zone',
-            planName: plan?.name ?? 'Plan',
-            speedMbps: plan?.speedMbps ?? 100,
-            termMonths: nextTerm,
-            baseAmount: discountAmount > 0 ? baseAmount : undefined,
-            discountAmount: discountAmount > 0 ? discountAmount : undefined,
-            taxLabel: taxInfo.taxLabel,
-            taxRate: taxInfo.taxRate,
-            taxAmount: taxInfo.taxAmount,
-            taxInclusive: taxInfo.taxInclusive,
-            amount: taxInfo.finalAmount,
-            mode,
-            collectorId,
-            collectorName: col?.name ?? settings.ownerName,
-            billingCycle: formatBillingCycle(),
-            validFrom: validity.validFrom,
-            validTill: validity.validTill,
-            issuedDate: today,
-            issuedAt: new Date().toISOString(),
-            status: 'paid',
-          };
+          id: makeId('bill'),
+          tenantId: activeTenant.id,
+          billNumber: `${settings.billPrefix}-${settings.nextBillNumber}`,
+          customerId: target.id,
+          customerUserId: target.userId,
+          customerName: target.name,
+          customerPhone: target.phone,
+          customerAddress: target.address,
+          areaName: area?.name ?? 'Zone',
+          planName: plan?.name ?? 'Plan',
+          speedMbps: plan?.speedMbps ?? 100,
+          termMonths: nextTerm,
+          baseAmount: discountAmount > 0 ? baseAmount : undefined,
+          discountAmount: discountAmount > 0 ? discountAmount : undefined,
+          taxLabel: taxInfo.taxLabel,
+          taxRate: taxInfo.taxRate,
+          taxAmount: taxInfo.taxAmount,
+          taxInclusive: taxInfo.taxInclusive,
+          amount: taxInfo.finalAmount,
+          mode,
+          collectorId,
+          collectorName: col?.name ?? settings.ownerName,
+          billingCycle: formatBillingCycle(),
+          validFrom: validity.validFrom,
+          validTill: validity.validTill,
+          issuedDate: today,
+          issuedAt: new Date().toISOString(),
+          status: 'paid',
+        };
 
+      const prevBilledTotal = computeTaxForAmount(prevAmount, settings).finalAmount;
+      const nextBilledTotal = taxInfo.finalAmount;
       updateTenant((t) => {
         const nextBills = existingBill
           ? t.bills.map((b) => (b.id === existingBill.id ? bill : b))
           : [bill, ...t.bills];
+        const targetPayIdx = wasPaid
+          ? t.payments.findIndex(
+              (x) => x.customerId === customerId && x.kind === 'bill'
+            )
+          : -1;
         const nextPayments = wasPaid
           ? t.payments.map((p, idx) =>
-              idx ===
-              t.payments.findIndex(
-                (x) => x.customerId === customerId && x.kind === 'bill'
-              )
-                ? {
-                    ...p,
-                    amount: nextAmount,
-                    mode,
-                    collectorId,
-                    billId: bill.id,
-                    date: today,
-                    timestamp: new Date().toISOString(),
-                  }
-                : p
-            )
-          : [
-              {
-                id: makeId('pay'),
-                tenantId: t.id,
-                customerId,
-                collectorId,
-                amount: nextAmount,
+            idx === targetPayIdx
+              ? {
+                ...p,
+                amount: nextBilledTotal,
                 mode,
-                kind: 'bill' as const,
+                collectorId,
                 billId: bill.id,
                 date: today,
                 timestamp: new Date().toISOString(),
-              },
-              ...t.payments,
-            ];
+              }
+              : p
+          )
+          : [
+            {
+              id: makeId('pay'),
+              tenantId: t.id,
+              customerId,
+              collectorId,
+              amount: nextBilledTotal,
+              mode,
+              kind: 'bill' as const,
+              billId: bill.id,
+              date: today,
+              timestamp: new Date().toISOString(),
+            },
+            ...t.payments,
+          ];
 
         return {
           ...t,
@@ -1774,26 +1859,26 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
           customers: t.customers.map((c) =>
             c.id === customerId
               ? {
-                  ...c,
-                  status: 'paid',
-                  paymentMode: mode,
-                  paidDate: today,
-                  paidByCollectorId: collectorId,
-                  latestBillId: bill.id,
-                  termMonths: nextTerm,
-                  monthlyAmount: nextAmount,
-                  validTill: bill.validTill,
-                  dueDate: bill.validTill,
-                }
+                ...c,
+                status: 'paid',
+                paymentMode: mode,
+                paidDate: today,
+                paidByCollectorId: collectorId,
+                latestBillId: bill.id,
+                termMonths: nextTerm,
+                monthlyAmount: nextAmount,
+                validTill: bill.validTill,
+                dueDate: bill.validTill,
+              }
               : c
           ),
           collectors: t.collectors.map((c) => {
             let cash = c.unsettledCash;
             if (wasPaid && prevMode === 'offline' && c.id === prevCollectorId) {
-              cash = Math.max(0, cash - prevAmount);
+              cash = Math.max(0, cash - prevBilledTotal);
             }
             if (mode === 'offline' && c.id === collectorId) {
-              cash += nextAmount;
+              cash += nextBilledTotal;
             }
             return cash === c.unsettledCash ? c : { ...c, unsettledCash: cash };
           }),
@@ -1821,11 +1906,11 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
                 ],
                 payments: mappedP
                   ? [
-                      mappedP,
-                      ...t.payments.filter(
-                        (p) => p.billId !== bill.id && p.id !== mappedP.id
-                      ),
-                    ]
+                    mappedP,
+                    ...t.payments.filter(
+                      (p) => p.billId !== bill.id && p.id !== mappedP.id
+                    ),
+                  ]
                   : t.payments,
               }));
             }
@@ -1842,9 +1927,9 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
           secondaryActionLabel: options?.onOpenBill ? 'Bill Image' : undefined,
           onSecondaryAction: options?.onOpenBill
             ? () => {
-                options.onOpenBill?.(bill.id);
-                dismissToast();
-              }
+              options.onOpenBill?.(bill.id);
+              dismissToast();
+            }
             : undefined,
           actionLabel: 'Undo',
           onAction: () => markCustomerUnpaid(customerId),
@@ -1915,10 +2000,10 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
         collectors:
           mode === 'offline'
             ? t.collectors.map((col) =>
-                col.id === collectorId
-                  ? { ...col, unsettledCash: col.unsettledCash + amount }
-                  : col
-              )
+              col.id === collectorId
+                ? { ...col, unsettledCash: col.unsettledCash + amount }
+                : col
+            )
             : t.collectors,
         payments: [
           {
@@ -1962,10 +2047,10 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
         customers: t.customers.map((c) =>
           c.id === customerId
             ? {
-                ...c,
-                followUpDate: followUpDate || undefined,
-                followUpNote: followUpNote?.trim() || undefined,
-              }
+              ...c,
+              followUpDate: followUpDate || undefined,
+              followUpNote: followUpNote?.trim() || undefined,
+            }
             : c
         ),
       }));
@@ -2079,32 +2164,32 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
         bills: initialBill ? [initialBill, ...t.bills] : t.bills,
         payments: initialBill
           ? [
-              {
-                id: makeId('pay'),
-                tenantId: t.id,
-                customerId: newCustomer.id,
-                collectorId,
-                amount: newCustomer.monthlyAmount,
-                mode: newCustomer.paymentMode ?? 'offline',
-                kind: 'bill',
-                billId: initialBill.id,
-                date: today,
-                timestamp: new Date().toISOString(),
-              },
-              ...t.payments,
-            ]
+            {
+              id: makeId('pay'),
+              tenantId: t.id,
+              customerId: newCustomer.id,
+              collectorId,
+              amount: newCustomer.monthlyAmount,
+              mode: newCustomer.paymentMode ?? 'offline',
+              kind: 'bill',
+              billId: initialBill.id,
+              date: today,
+              timestamp: new Date().toISOString(),
+            },
+            ...t.payments,
+          ]
           : t.payments,
         collectors:
           initialBill && newCustomer.paymentMode === 'offline'
             ? t.collectors.map((col) =>
-                col.id === collectorId
-                  ? {
-                      ...col,
-                      unsettledCash:
-                        col.unsettledCash + newCustomer.monthlyAmount,
-                    }
-                  : col
-              )
+              col.id === collectorId
+                ? {
+                  ...col,
+                  unsettledCash:
+                    col.unsettledCash + newCustomer.monthlyAmount,
+                }
+                : col
+            )
             : t.collectors,
       }));
       if (API_CONFIG.isConfigured && session?.role !== 'superadmin') {
@@ -2289,32 +2374,41 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
   const toggleCollectorPermission = useCallback(
     (collectorId: string, permission: PermissionKey) => {
       hapticLight();
+      let nextPerms: CollectorPermissions | null = null;
+      const liveTarget = collectorsRef.current.find((c) => c.id === collectorId);
+      if (liveTarget) {
+        nextPerms = {
+          ...liveTarget.permissions,
+          [permission]: !liveTarget.permissions[permission],
+        };
+        collectorsRef.current = collectorsRef.current.map((c) =>
+          c.id === collectorId ? { ...c, permissions: nextPerms! } : c
+        );
+      }
       updateTenant((t) => ({
         ...t,
         collectors: t.collectors.map((c) =>
           c.id === collectorId
             ? {
-                ...c,
-                permissions: {
-                  ...c.permissions,
-                  [permission]: !c.permissions[permission],
-                },
-              }
+              ...c,
+              permissions: nextPerms ?? {
+                ...c.permissions,
+                [permission]: !c.permissions[permission],
+              },
+            }
             : c
         ),
       }));
-      const target = collectors.find((c) => c.id === collectorId);
-      if (target && API_CONFIG.isConfigured && session?.role !== 'superadmin') {
-        const nextPerms = {
-          ...target.permissions,
-          [permission]: !target.permissions[permission],
-        };
+      if (nextPerms && API_CONFIG.isConfigured && session?.role !== 'superadmin') {
         api
           .updateCollector(collectorId, { permissions: nextPerms })
-          .catch(handleRemoteError);
+          .catch((err) => {
+            handleRemoteError(err);
+            if (session?.role) syncFromRemote(session.role);
+          });
       }
     },
-    [collectors, handleRemoteError, session?.role, updateTenant]
+    [handleRemoteError, session?.role, syncFromRemote, updateTenant]
   );
 
   const settleCollectorCash = useCallback(
@@ -2329,10 +2423,10 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
         collectors: t.collectors.map((c) =>
           c.id === collectorId
             ? {
-                ...c,
-                unsettledCash: Math.max(0, c.unsettledCash - amount),
-                lastSettledDate: today,
-              }
+              ...c,
+              unsettledCash: Math.max(0, c.unsettledCash - amount),
+              lastSettledDate: today,
+            }
             : c
         ),
         settlements: [
@@ -2517,8 +2611,8 @@ export const CRMProvider: React.FC<{ children: React.ReactNode }> = ({
     setActiveRoleState({ type: 'admin' });
     billHistoryCacheRef.current.clear();
     await Promise.all([
-      AsyncStorage.removeItem(DATA_STORAGE_KEY).catch(() => {}),
-      secureDeleteItem(SECURE_SESSION_KEY).catch(() => {}),
+      AsyncStorage.removeItem(DATA_STORAGE_KEY).catch(() => { }),
+      secureDeleteItem(SECURE_SESSION_KEY).catch(() => { }),
     ]);
   }, []);
 

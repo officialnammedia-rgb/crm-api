@@ -67,12 +67,31 @@ function addDaysISO(baseISO: string, days: number): string {
   return base.toISOString().slice(0, 10);
 }
 
+function addMonthsISO(baseISO: string, months: number): string {
+  const m = String(baseISO || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const [y, mo, d] = m
+    ? [Number(m[1]), Number(m[2]) - 1, Number(m[3])]
+    : todayISO().split('-').map((n, i) => (i === 1 ? Number(n) - 1 : Number(n)));
+  const totalMonths = y * 12 + mo + months;
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonth = ((totalMonths % 12) + 12) % 12;
+  const lastDay = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  const targetDay = Math.min(d, lastDay);
+  return `${targetYear}-${String(targetMonth + 1).padStart(2, '0')}-${String(targetDay).padStart(2, '0')}`;
+}
+
 function todayISO(): string {
-  return new Date().toISOString().slice(0, 10);
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
 }
 
 function formatBillingCycle(): string {
   return new Date().toLocaleDateString('en-IN', {
+    timeZone: 'Asia/Kolkata',
     month: 'short',
     year: 'numeric',
   });
@@ -154,18 +173,35 @@ await app.register(helmet, {
 
 await app.register(cors, {
   origin: (origin, cb) => {
-    // Allow native mobile apps (no Origin header) & configured web origins
+    // Allow native mobile apps (no Origin header) & explicitly configured web origins
     if (!origin) return cb(null, true);
-    if (
-      config.corsOrigins.length === 0 ||
-      config.corsOrigins.includes(origin) ||
-      config.corsOrigins.includes('*')
-    ) {
+    if (config.corsOrigins.includes(origin)) {
       return cb(null, true);
     }
-    return cb(new Error('Origin not allowed'), false);
+    if (config.env !== 'production' && config.corsOrigins.includes('*')) {
+      return cb(null, true);
+    }
+    return cb(null, false);
   },
   credentials: true,
+});
+
+app.setErrorHandler((err, _req, reply) => {
+  const mapped = dbErrStatus(err);
+  if (mapped.code === 500) {
+    app.log.error(err);
+  }
+  const statusCode =
+    typeof (err as any)?.statusCode === 'number' && (err as any).statusCode < 500
+      ? (err as any).statusCode
+      : mapped.code;
+  const message =
+    statusCode < 500 && mapped.code === 500
+      ? (err as Error)?.message || 'Request error'
+      : mapped.msg;
+  if (!reply.sent) {
+    reply.code(statusCode).send({ error: message });
+  }
 });
 
 await app.register(rateLimit, {
@@ -258,7 +294,7 @@ function computeBillingState(tenant: {
     };
   }
   const diffDays = Math.round((today.getTime() - renewal.getTime()) / (1000 * 60 * 60 * 24));
-  if (diffDays <= 0) {
+  if (diffDays <= 0 && tenant.status !== 'past_due') {
     return {
       mode: 'active',
       renewalDate: renewalISO,
@@ -268,11 +304,12 @@ function computeBillingState(tenant: {
     };
   }
   if (diffDays <= config.graceDays) {
+    const overdue = Math.max(0, diffDays);
     return {
       mode: 'grace_readonly',
       renewalDate: renewalISO,
-      daysPastDue: diffDays,
-      graceDaysLeft: Math.max(0, config.graceDays - diffDays),
+      daysPastDue: overdue,
+      graceDaysLeft: Math.max(0, config.graceDays - overdue),
       daysUntilRenewal: 0,
     };
   }
@@ -459,7 +496,7 @@ function dbErrStatus(err: any): { code: number; msg: string } {
   const pgCode = err?.code as string | undefined;
   if (pgCode === '23505') return { code: 409, msg: 'Record already exists (duplicate value).' };
   if (pgCode === '23503') return { code: 400, msg: 'Invalid reference (cross-tenant or missing record).' };
-  if (pgCode === '22P02') return { code: 400, msg: 'Invalid identifier or value format.' };
+  if (pgCode === '22P02' || pgCode === '22007') return { code: 400, msg: 'Invalid identifier or date/value format.' };
   if (pgCode === '23514') return { code: 400, msg: 'Value violates database constraint.' };
   return { code: 500, msg: 'Internal server error' };
 }
@@ -890,7 +927,7 @@ app.post(
       const chalRes = await client.query(
         `SELECT * FROM public.otp_challenges
          WHERE phone = $1 AND purpose = 'login' AND consumed_at IS NULL
-         ORDER BY created_at DESC LIMIT 1`,
+         ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
         [identifier]
       );
       const chal = chalRes.rows[0];
@@ -994,7 +1031,10 @@ app.post(
   }
 );
 
-app.post('/v1/auth/register', async (req, reply) => {
+app.post(
+  '/v1/auth/register',
+  { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+  async (req, reply) => {
   const schema = z.object({
     businessName: z.string().min(2).max(100),
     tagline: z.string().max(120).optional(),
@@ -1052,7 +1092,7 @@ app.post('/v1/auth/register', async (req, reply) => {
       const chalRes = await client.query(
         `SELECT * FROM public.otp_challenges
          WHERE phone = $1 AND purpose = 'register' AND consumed_at IS NULL
-         ORDER BY created_at DESC LIMIT 1`,
+         ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
         [otpIdentifier]
       );
       const chal = chalRes.rows[0];
@@ -1227,11 +1267,43 @@ app.get('/v1/workspace', { preHandler: requireTenantMember }, async (req, reply)
       : settlements.rows;
 
     const platformBilling = await getPlatformBillingInfo(client);
+    // Strip private Super Admin notes (and owner/bank PII for field collectors)
+    const { admin_notes: _hiddenNotes, ...ownerSafeTenant } = actor.tenant as any;
+    const responseTenant = actor.collector
+      ? {
+          id: ownerSafeTenant.id,
+          business_name: ownerSafeTenant.business_name,
+          tagline: ownerSafeTenant.tagline,
+          logo_url: ownerSafeTenant.logo_url,
+          brand_color: ownerSafeTenant.brand_color,
+          city: ownerSafeTenant.city,
+          address: ownerSafeTenant.address,
+          state: ownerSafeTenant.state,
+          postal_code: ownerSafeTenant.postal_code,
+          support_phone: ownerSafeTenant.support_phone,
+          support_email: ownerSafeTenant.support_email,
+          website: ownerSafeTenant.website,
+          gst_enabled: ownerSafeTenant.gst_enabled,
+          gstin: ownerSafeTenant.gstin,
+          tax_label: ownerSafeTenant.tax_label,
+          tax_rate: ownerSafeTenant.tax_rate,
+          tax_inclusive: ownerSafeTenant.tax_inclusive,
+          currency_symbol: ownerSafeTenant.currency_symbol,
+          country_code: ownerSafeTenant.country_code,
+          upi_id: ownerSafeTenant.upi_id,
+          upi_payee_name: ownerSafeTenant.upi_payee_name,
+          bill_prefix: ownerSafeTenant.bill_prefix,
+          user_prefix: ownerSafeTenant.user_prefix,
+          invoice_terms: ownerSafeTenant.invoice_terms,
+          status: ownerSafeTenant.status,
+          renewal_date: ownerSafeTenant.renewal_date,
+        }
+      : ownerSafeTenant;
     return {
-      tenant: actor.tenant,
+      tenant: responseTenant,
       billing: actor.billing,
       platformBilling,
-      mandate: mandate.rows[0] || null,
+      mandate: actor.collector ? null : mandate.rows[0] || null,
       areas: areas.rows,
       plans: plans.rows,
       collectors: scopedCollectors,
@@ -1436,6 +1508,23 @@ app.post('/v1/customers', { preHandler: requireTenantMember }, async (req, reply
         if (!actorCan(actor, 'add_customer')) {
           return reply.code(403).send({ error: 'No permission to add customers' });
         }
+        if (actor.collector && d.areaId && !actorCan(actor, 'view_all_customers')) {
+          const allowedAreas: string[] = Array.isArray(actor.collector.areaIds)
+            ? actor.collector.areaIds
+            : [];
+          if (allowedAreas.length > 0 && !allowedAreas.includes(d.areaId)) {
+            return reply.code(403).send({ error: 'Cannot assign customer outside your zones' });
+          }
+        }
+        if (d.status === 'paid') {
+          const payPerm = (d.paymentMode ?? 'offline') === 'offline' ? 'collect_offline' : 'collect_online';
+          if (!actorCan(actor, payPerm)) {
+            return reply.code(403).send({ error: 'Payment collection permission disabled' });
+          }
+        }
+        if (d.advanceBalance > 0 && !actorCan(actor, 'record_advance')) {
+          return reply.code(403).send({ error: 'Advance payment permission disabled' });
+        }
 
         const tNext = await client.query(
           `UPDATE public.tenants SET next_user_number = next_user_number + 1 WHERE id = $1 RETURNING user_prefix, bill_prefix, next_user_number - 1 AS user_num`,
@@ -1543,10 +1632,11 @@ app.post('/v1/customers', { preHandler: requireTenantMember }, async (req, reply
             ]
           );
           bill = bRes.rows[0];
+          const billedTotal = tax.finalAmount;
           const pRes = await client.query(
             `INSERT INTO public.payments (tenant_id, customer_id, collector_id, amount, mode, kind, bill_id, date)
              VALUES ($1,$2,$3,$4,$5,'bill',$6,$7) RETURNING *`,
-            [tenantId, customer.id, assignedCollectorId, Math.round(d.monthlyAmount), mode, bill.id, today]
+            [tenantId, customer.id, assignedCollectorId, billedTotal, mode, bill.id, today]
           );
           payment = pRes.rows[0];
           const upd = await client.query(
@@ -1558,7 +1648,7 @@ app.post('/v1/customers', { preHandler: requireTenantMember }, async (req, reply
           if (mode === 'offline' && assignedCollectorId) {
             await client.query(
               `UPDATE public.collectors SET unsettled_cash = unsettled_cash + $1 WHERE id = $2`,
-              [Math.round(d.monthlyAmount), assignedCollectorId]
+              [billedTotal, assignedCollectorId]
             );
           }
         }
@@ -1680,12 +1770,21 @@ app.delete('/v1/customers/:id', { preHandler: requireTenantOwner }, async (req, 
   if (!isValidUuid(id)) return reply.code(400).send({ error: 'Invalid customer ID' });
   const tenantId = req.auth!.tenant_id!;
   return withScope({ role: 'admin', tenantId }, async (client) => {
+    const actor = await loadActiveActor(client, req.auth!);
+    if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+    if (denyIfReadOnly(actor, reply)) return;
     const res = await client.query(
       `DELETE FROM public.customers WHERE id = $1 RETURNING user_id`,
       [id]
     );
     if (!res.rows[0]) return reply.code(404).send({ error: 'Customer not found' });
-    await writeAudit(client, tenantId, req.auth, `Deleted subscriber ${res.rows[0].user_id}`);
+    await writeAudit(
+      client,
+      tenantId,
+      req.auth,
+      `Deleted subscriber ${res.rows[0].user_id}`,
+      actorDisplay(actor, req.auth)
+    );
     return { ok: true };
   });
 });
@@ -1776,7 +1875,12 @@ app.post('/v1/customers/:id/pay', { preHandler: requireTenantMember }, async (re
       const wasPaid = target.status === 'paid';
       const prevMode = target.payment_mode;
       const prevColId = target.paid_by_collector_id ?? target.collector_id;
+      if (actor.collector && (amountOverride !== undefined || termMonthsOverride !== undefined) && !actorCan(actor, 'edit_customer')) {
+        return reply.code(403).send({ error: 'Only owners or editors can change bill amount or term' });
+      }
       const prevAmount = Number(target.monthly_amount);
+      const prevTax = computeTaxForAmount(prevAmount, actor.tenant);
+      const prevBilledTotal = prevTax.finalAmount;
       const nextTerm = termMonthsOverride ?? Number(target.term_months || 1);
       const nextAmount = amountOverride ? Math.round(amountOverride) : prevAmount;
 
@@ -1790,7 +1894,13 @@ app.post('/v1/customers/:id/pay', { preHandler: requireTenantMember }, async (re
       const base = plan ? Number(plan.price) * nextTerm : nextAmount;
       const discount = Math.max(0, base - nextAmount);
       const tax = computeTaxForAmount(nextAmount, actor.tenant);
-      const validFrom = wasPaid ? String(target.paid_date || today).slice(0, 10) : today;
+      const billedTotal = tax.finalAmount;
+      const currentDue = String(target.due_date || today).slice(0, 10);
+      const validFrom = wasPaid
+        ? String(target.paid_date || today).slice(0, 10)
+        : currentDue > today
+        ? currentDue
+        : today;
       const validTill = addDaysISO(validFrom, getTermDays(nextTerm));
 
       let bill: any;
@@ -1880,15 +1990,20 @@ app.post('/v1/customers/:id/pay', { preHandler: requireTenantMember }, async (re
 
       let payment: any;
       if (wasPaid) {
-        const latestPay = await client.query(
-          `SELECT id FROM public.payments WHERE customer_id = $1 AND kind = 'bill' ORDER BY timestamp DESC LIMIT 1`,
-          [id]
-        );
+        const latestPay = target.latest_bill_id
+          ? await client.query(
+              `SELECT id, amount FROM public.payments WHERE customer_id = $1 AND bill_id = $2 AND kind = 'bill' ORDER BY timestamp DESC LIMIT 1`,
+              [id, target.latest_bill_id]
+            )
+          : await client.query(
+              `SELECT id, amount FROM public.payments WHERE customer_id = $1 AND kind = 'bill' ORDER BY timestamp DESC LIMIT 1`,
+              [id]
+            );
         if (latestPay.rows[0]) {
           const pUpd = await client.query(
             `UPDATE public.payments SET amount = $1, mode = $2, collector_id = $3, bill_id = $4, date = $5, timestamp = now()
              WHERE id = $6 RETURNING *`,
-            [nextAmount, mode, collectorId, bill.id, today, latestPay.rows[0].id]
+            [billedTotal, mode, collectorId, bill.id, today, latestPay.rows[0].id]
           );
           payment = pUpd.rows[0];
         }
@@ -1897,22 +2012,22 @@ app.post('/v1/customers/:id/pay', { preHandler: requireTenantMember }, async (re
         const pIns = await client.query(
           `INSERT INTO public.payments (tenant_id, customer_id, collector_id, amount, mode, kind, bill_id, date)
            VALUES ($1,$2,$3,$4,$5,'bill',$6,$7) RETURNING *`,
-          [tenantId, id, collectorId, nextAmount, mode, bill.id, today]
+          [tenantId, id, collectorId, billedTotal, mode, bill.id, today]
         );
         payment = pIns.rows[0];
       }
 
-      // Adjust collector unsettled cash atomically
+      // Adjust collector unsettled cash atomically (using actual billed total including exclusive GST)
       if (wasPaid && prevMode === 'offline' && prevColId) {
         await client.query(
           `UPDATE public.collectors SET unsettled_cash = GREATEST(0, unsettled_cash - $1) WHERE id = $2`,
-          [prevAmount, prevColId]
+          [prevBilledTotal, prevColId]
         );
       }
       if (mode === 'offline' && collectorId) {
         await client.query(
           `UPDATE public.collectors SET unsettled_cash = unsettled_cash + $1 WHERE id = $2`,
-          [nextAmount, collectorId]
+          [billedTotal, collectorId]
         );
       }
 
@@ -1920,7 +2035,7 @@ app.post('/v1/customers/:id/pay', { preHandler: requireTenantMember }, async (re
         client,
         tenantId,
         req.auth,
-        `Marked ${target.name} (${target.user_id}) paid ₹${nextAmount} · ${mode === 'online' ? 'Online' : 'Offline'} (${bill.bill_number})`,
+        `Marked ${target.name} (${target.user_id}) paid ₹${billedTotal} · ${mode === 'online' ? 'Online' : 'Offline'} (${bill.bill_number})`,
         actorDisplay(actor, req.auth)
       );
       return { ok: true, customer: updCust.rows[0], bill, payment };
@@ -1959,31 +2074,41 @@ app.post('/v1/customers/:id/unpay', { preHandler: requireTenantMember }, async (
        WHERE id = $1 RETURNING *`,
       [id]
     );
+    let cashToReverse = computeTaxForAmount(Number(prev.monthly_amount), actor.tenant).finalAmount;
     if (prev.latest_bill_id) {
-      await client.query(`UPDATE public.bills SET status = 'void' WHERE id = $1`, [
-        prev.latest_bill_id,
-      ]);
+      const bAmtRes = await client.query(
+        `UPDATE public.bills SET status = 'void' WHERE id = $1 RETURNING amount`,
+        [prev.latest_bill_id]
+      );
+      if (bAmtRes.rows[0]?.amount !== undefined) {
+        cashToReverse = Number(bAmtRes.rows[0].amount);
+      }
+      await client.query(
+        `DELETE FROM public.payments WHERE customer_id = $1 AND bill_id = $2 AND kind = 'bill'`,
+        [id, prev.latest_bill_id]
+      );
+    } else {
+      await client.query(
+        `DELETE FROM public.payments WHERE id = (
+           SELECT id FROM public.payments WHERE customer_id = $1 AND kind = 'bill' ORDER BY timestamp DESC LIMIT 1
+         )`,
+        [id]
+      );
     }
     if (prev.payment_mode === 'offline') {
       const colId = prev.paid_by_collector_id ?? prev.collector_id;
       if (colId) {
         await client.query(
           `UPDATE public.collectors SET unsettled_cash = GREATEST(0, unsettled_cash - $1) WHERE id = $2`,
-          [Number(prev.monthly_amount), colId]
+          [cashToReverse, colId]
         );
       }
     }
-    await client.query(
-      `DELETE FROM public.payments WHERE id = (
-         SELECT id FROM public.payments WHERE customer_id = $1 AND kind = 'bill' ORDER BY timestamp DESC LIMIT 1
-       )`,
-      [id]
-    );
     await writeAudit(
       client,
       tenantId,
       req.auth,
-      `Reverted payment for ${prev.name} (${prev.user_id}) · ₹${Number(prev.monthly_amount)}`,
+      `Reverted payment for ${prev.name} (${prev.user_id}) · ₹${cashToReverse}`,
       actorDisplay(actor, req.auth)
     );
     return { ok: true, customer: upd.rows[0] };
@@ -2060,6 +2185,7 @@ app.post('/v1/customers/:id/follow-up', { preHandler: requireTenantMember }, asy
   return withScope({ role: req.auth!.app_role, tenantId }, async (client) => {
     const actor = await loadActiveActor(client, req.auth!);
     if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+    if (denyIfReadOnly(actor, reply)) return;
     if (!actorCan(actor, 'manage_followups')) {
       return reply.code(403).send({ error: 'Follow-up permission disabled' });
     }
@@ -2086,6 +2212,7 @@ app.post('/v1/customers/:id/mark-reminder', { preHandler: requireTenantMember },
   return withScope({ role: req.auth!.app_role, tenantId }, async (client) => {
     const actor = await loadActiveActor(client, req.auth!);
     if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+    if (denyIfReadOnly(actor, reply)) return;
     if (!actorCan(actor, 'manage_followups')) {
       return reply.code(403).send({ error: 'Follow-up permission disabled' });
     }
@@ -2124,6 +2251,7 @@ app.post('/v1/bills/:id/mark-sent', { preHandler: requireTenantMember }, async (
   return withScope({ role: req.auth!.app_role, tenantId }, async (client) => {
     const actor = await loadActiveActor(client, req.auth!);
     if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+    if (denyIfReadOnly(actor, reply)) return;
 
     const bRes = await client.query(
       `SELECT b.id, b.bill_number, b.customer_id, b.customer_name, c.collector_id, c.area_id
@@ -2174,15 +2302,29 @@ app.post('/v1/collectors', { preHandler: requireTenantOwner }, async (req, reply
 
   try {
     return await withScope({ role: 'admin', tenantId }, async (client) => {
-      const cntRes = await client.query(`SELECT COUNT(*)::int AS cnt FROM public.collectors`);
-      const code = `CL-${String(Number(cntRes.rows[0].cnt) + 1).padStart(2, '0')}`;
+      const actor = await loadActiveActor(client, req.auth!);
+      if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+      if (denyIfReadOnly(actor, reply)) return;
+
+      const existingOwner = await findAccountByIdentifier(phone10);
+      if (existingOwner) {
+        return reply.code(409).send({ error: 'This mobile number is already linked to another account.' });
+      }
+      if (emailNorm && (await findAccountByIdentifier(emailNorm))) {
+        return reply.code(409).send({ error: 'This email is already linked to another account.' });
+      }
+
+      const maxRes = await client.query(
+        `SELECT COALESCE(MAX(NULLIF(regexp_replace(code, '[^0-9]', '', 'g'), '')::int), 0) AS max_num FROM public.collectors`
+      );
+      const code = `CL-${String(Number(maxRes.rows[0].max_num) + 1).padStart(2, '0')}`;
       const perms = { ...DEFAULT_COLLECTOR_PERMISSIONS, ...(body.data.permissions || {}) };
       const res = await client.query(
         `INSERT INTO public.collectors (tenant_id, name, phone, email, code, area_ids, permissions)
          VALUES ($1,$2,$3,$4,$5,$6::uuid[],$7::jsonb) RETURNING *`,
         [tenantId, body.data.name.trim(), phone10, emailNorm, code, body.data.areaIds, JSON.stringify(perms)]
       );
-      await writeAudit(client, tenantId, req.auth, `Added collector ${body.data.name.trim()} (${code})`);
+      await writeAudit(client, tenantId, req.auth, `Added collector ${body.data.name.trim()} (${code})`, actorDisplay(actor, req.auth));
       return reply.code(201).send({ ok: true, collector: res.rows[0] });
     });
   } catch (err) {
@@ -2206,10 +2348,18 @@ app.patch('/v1/collectors/:id', { preHandler: requireTenantOwner }, async (req, 
     .safeParse(req.body);
   if (!body.success) return reply.code(400).send({ error: 'Invalid collector update' });
   const d = body.data;
+  const phone10 = d.phone !== undefined ? normalizePhone10(d.phone) : null;
+  if (phone10 !== null && phone10.length !== 10) {
+    return reply.code(400).send({ error: 'Enter a valid 10-digit mobile number' });
+  }
   const tenantId = req.auth!.tenant_id!;
 
   try {
     return await withScope({ role: 'admin', tenantId }, async (client) => {
+      const actor = await loadActiveActor(client, req.auth!);
+      if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+      if (denyIfReadOnly(actor, reply)) return;
+
       const res = await client.query(
         `UPDATE public.collectors SET
            name = COALESCE($1, name),
@@ -2221,7 +2371,7 @@ app.patch('/v1/collectors/:id', { preHandler: requireTenantOwner }, async (req, 
          WHERE id = $8 RETURNING *`,
         [
           d.name ? d.name.trim() : null,
-          d.phone ? normalizePhone10(d.phone) : null,
+          phone10,
           d.email !== undefined,
           d.email ? normalizeEmail(d.email) : '',
           d.areaIds ?? null,
@@ -2231,7 +2381,6 @@ app.patch('/v1/collectors/:id', { preHandler: requireTenantOwner }, async (req, 
         ]
       );
       if (!res.rows[0]) return reply.code(404).send({ error: 'Collector not found' });
-      const actor = await loadActiveActor(client, req.auth!);
       await writeAudit(
         client,
         tenantId,
@@ -2239,7 +2388,7 @@ app.patch('/v1/collectors/:id', { preHandler: requireTenantOwner }, async (req, 
         `Updated collector ${res.rows[0].name} (${res.rows[0].code})${
           d.permissions ? ' · permissions' : d.areaIds ? ' · zones' : ''
         }`,
-        actorDisplay(actor.ok ? actor : null, req.auth)
+        actorDisplay(actor, req.auth)
       );
       return { ok: true, collector: res.rows[0] };
     });
@@ -2263,19 +2412,40 @@ app.post('/v1/collectors/:id/settle', { preHandler: requireTenantOwner }, async 
   const tenantId = req.auth!.tenant_id!;
 
   return withScope({ role: 'admin', tenantId }, async (client) => {
+    const actor = await loadActiveActor(client, req.auth!);
+    if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+    if (denyIfReadOnly(actor, reply)) return;
+
+    const lockedRes = await client.query(
+      `SELECT id, name, unsettled_cash FROM public.collectors WHERE id = $1 FOR UPDATE`,
+      [id]
+    );
+    const col = lockedRes.rows[0];
+    if (!col) return reply.code(404).send({ error: 'Collector not found' });
+    if (amt > Number(col.unsettled_cash)) {
+      return reply.code(409).send({
+        error: `Amount exceeds collector unsettled cash (₹${Number(col.unsettled_cash)}).`,
+      });
+    }
+    const today = todayISO();
     const cRes = await client.query(
       `UPDATE public.collectors
-       SET unsettled_cash = GREATEST(0, unsettled_cash - $1), last_settled_date = current_date
-       WHERE id = $2 RETURNING *`,
-      [amt, id]
+       SET unsettled_cash = unsettled_cash - $1, last_settled_date = $2::date
+       WHERE id = $3 RETURNING *`,
+      [amt, today, id]
     );
-    if (!cRes.rows[0]) return reply.code(404).send({ error: 'Collector not found' });
     const sRes = await client.query(
       `INSERT INTO public.settlements (tenant_id, collector_id, amount, date, note)
-       VALUES ($1,$2,$3,current_date,$4) RETURNING *`,
-      [tenantId, id, amt, body.data.note ?? null]
+       VALUES ($1,$2,$3,$4::date,$5) RETURNING *`,
+      [tenantId, id, amt, today, body.data.note ?? null]
     );
-    await writeAudit(client, tenantId, req.auth, `Settled ₹${amt} from ${cRes.rows[0].name}`);
+    await writeAudit(
+      client,
+      tenantId,
+      req.auth,
+      `Settled ₹${amt} from ${cRes.rows[0].name}`,
+      actorDisplay(actor, req.auth)
+    );
     return { ok: true, collector: cRes.rows[0], settlement: sRes.rows[0] };
   });
 });
@@ -2292,6 +2462,9 @@ app.post('/v1/plans', { preHandler: requireTenantOwner }, async (req, reply) => 
   if (!body.success) return reply.code(400).send({ error: 'Invalid plan details' });
   const tenantId = req.auth!.tenant_id!;
   return withScope({ role: 'admin', tenantId }, async (client) => {
+    const actor = await loadActiveActor(client, req.auth!);
+    if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+    if (denyIfReadOnly(actor, reply)) return;
     const res = await client.query(
       `INSERT INTO public.plans (tenant_id, name, speed_mbps, price, cycle_days)
        VALUES ($1,$2,$3,$4,$5) RETURNING *`,
@@ -2315,6 +2488,9 @@ app.patch('/v1/plans/:id', { preHandler: requireTenantOwner }, async (req, reply
   if (!body.success) return reply.code(400).send({ error: 'Invalid plan patch' });
   const tenantId = req.auth!.tenant_id!;
   return withScope({ role: 'admin', tenantId }, async (client) => {
+    const actor = await loadActiveActor(client, req.auth!);
+    if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+    if (denyIfReadOnly(actor, reply)) return;
     const res = await client.query(
       `UPDATE public.plans SET
          name = COALESCE($1, name),
@@ -2340,6 +2516,9 @@ app.delete('/v1/plans/:id', { preHandler: requireTenantOwner }, async (req, repl
   if (!isValidUuid(id)) return reply.code(400).send({ error: 'Invalid plan ID' });
   const tenantId = req.auth!.tenant_id!;
   return withScope({ role: 'admin', tenantId }, async (client) => {
+    const actor = await loadActiveActor(client, req.auth!);
+    if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+    if (denyIfReadOnly(actor, reply)) return;
     const inUse = await client.query(
       `SELECT 1 FROM public.customers WHERE plan_id = $1 LIMIT 1`,
       [id]
@@ -2362,6 +2541,9 @@ app.post('/v1/areas', { preHandler: requireTenantOwner }, async (req, reply) => 
   if (!body.success) return reply.code(400).send({ error: 'Invalid zone details' });
   const tenantId = req.auth!.tenant_id!;
   return withScope({ role: 'admin', tenantId }, async (client) => {
+    const actor = await loadActiveActor(client, req.auth!);
+    if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+    if (denyIfReadOnly(actor, reply)) return;
     const res = await client.query(
       `INSERT INTO public.areas (tenant_id, name, code) VALUES ($1,$2,$3) RETURNING *`,
       [tenantId, body.data.name.trim(), body.data.code.trim().toUpperCase().slice(0, 4)]
@@ -2375,6 +2557,9 @@ app.delete('/v1/areas/:id', { preHandler: requireTenantOwner }, async (req, repl
   if (!isValidUuid(id)) return reply.code(400).send({ error: 'Invalid zone ID' });
   const tenantId = req.auth!.tenant_id!;
   return withScope({ role: 'admin', tenantId }, async (client) => {
+    const actor = await loadActiveActor(client, req.auth!);
+    if (!actor.ok) return reply.code(actor.statusCode || 403).send({ error: actor.error });
+    if (denyIfReadOnly(actor, reply)) return;
     const inUse = await client.query(
       `SELECT 1 FROM public.customers WHERE area_id = $1 LIMIT 1`,
       [id]
@@ -2603,28 +2788,38 @@ app.patch('/v1/admin/tenants/:id', { preHandler: requireSuperAdmin }, async (req
     let nextRenewal = body.data.renewalDate ?? null;
     let nextStatus = body.data.status ?? null;
     if (body.data.addMonths) {
-      const days = getTermDays(body.data.addMonths);
+      const curRes = await client.query(
+        `SELECT renewal_date FROM public.tenants WHERE id = $1 FOR UPDATE`,
+        [id]
+      );
+      if (!curRes.rows[0]) return null;
+      const today = todayISO();
+      const rawRenewal = curRes.rows[0].renewal_date
+        ? String(curRes.rows[0].renewal_date).slice(0, 10)
+        : today;
+      const baseISO = rawRenewal > today ? rawRenewal : today;
+      const nextRenewalISO = addMonthsISO(baseISO, body.data.addMonths);
       const extRes = await client.query(
         `UPDATE public.tenants
          SET status = 'active',
-             renewal_date = GREATEST(COALESCE(renewal_date, current_date), current_date) + $1::int,
+             renewal_date = $1::date,
              admin_notes = COALESCE($2, admin_notes),
              updated_at = now()
          WHERE id = $3
          RETURNING *`,
-        [days, body.data.adminNotes ?? null, id]
+        [nextRenewalISO, body.data.adminNotes ?? null, id]
       );
       if (extRes.rows[0]) {
         const paidAmt = getPlanAmount(body.data.addMonths);
         await client.query(
           `UPDATE public.mandates SET status = 'active', next_debit_date = $1::date, last_debit_at = now(), last_debit_amount = $2, updated_at = now() WHERE tenant_id = $3`,
-          [extRes.rows[0].renewal_date, paidAmt, id]
+          [nextRenewalISO, paidAmt, id]
         );
         await writeAudit(
           client,
           id,
           req.auth,
-          `Marked ${body.data.addMonths}M paid (₹${paidAmt}) · Renewed till ${String(extRes.rows[0].renewal_date).slice(0, 10)}`,
+          `Marked ${body.data.addMonths}M paid (₹${paidAmt}) · Renewed till ${nextRenewalISO}`,
           `${config.platformName} Super Admin`,
           'superadmin'
         );

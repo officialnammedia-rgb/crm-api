@@ -28,10 +28,20 @@ chmod 700 "$BACKUP_DIR"
 
 STAMP="$(date -u +%Y-%m-%d_%H%M%S)"
 OUT_FILE="${BACKUP_DIR}/${POSTGRES_DB}_${STAMP}.sql.gz"
+TMP_FILE="$(mktemp "${BACKUP_DIR}/.${POSTGRES_DB}_${STAMP}.XXXXXX")"
+chmod 600 "$TMP_FILE"
+trap 'rm -f "$TMP_FILE"' EXIT
 
 echo "[$(date -u +%FT%TZ)] Starting backup -> ${OUT_FILE}"
-docker compose exec -T postgres pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --clean --if-exists | gzip -9 > "$OUT_FILE"
+umask 077
+docker compose exec -T postgres pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --clean --if-exists | gzip -9 > "$TMP_FILE"
+if [ ! -s "$TMP_FILE" ]; then
+  echo "ERROR: Backup output is empty!"
+  exit 1
+fi
+mv -f "$TMP_FILE" "$OUT_FILE"
 chmod 600 "$OUT_FILE"
+trap - EXIT
 
 SIZE="$(du -h "$OUT_FILE" | cut -f1)"
 echo "[$(date -u +%FT%TZ)] Backup complete (${SIZE})"

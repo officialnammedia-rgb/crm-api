@@ -39,12 +39,17 @@ export const BillInvoiceView = forwardRef<
         : Math.round((bill.amount * taxRate) / 100)
       : 0;
 
-  const subtotal =
-    discount > 0 && bill.baseAmount
-      ? bill.baseAmount
-      : hasGst && taxInclusive
-      ? Math.max(0, bill.amount - computedTax)
-      : bill.amount;
+  // Reconcile subtotal so (Taxable Value - Discount + Tax) === Total Paid (bill.amount)
+  const preTaxNet = hasGst
+    ? Math.max(0, bill.amount - computedTax)
+    : bill.amount;
+  const rawBase = bill.baseAmount && discount > 0 ? bill.baseAmount : undefined;
+  const baseBeforeTax = rawBase
+    ? taxInclusive && taxRate > 0
+      ? Math.round(rawBase / (1 + taxRate / 100))
+      : rawBase
+    : preTaxNet + discount;
+  const subtotal = Math.max(preTaxNet, baseBeforeTax);
 
   const monthlyRate =
     bill.termMonths > 0 ? Math.round(subtotal / bill.termMonths) : subtotal;

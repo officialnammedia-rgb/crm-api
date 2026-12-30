@@ -206,7 +206,7 @@ export function mapMandate(row: any, tenantRow?: any): MandateRecord {
   const renewal = dateOnly(tenantRow?.renewal_date || row?.next_debit_date);
   return {
     mandateId: row?.mandate_id || `free_access_${tenantRow?.id?.slice?.(0, 6) || '0'}`,
-    provider: 'razorpay_upi_autopay',
+    provider: row?.provider || 'razorpay_upi_autopay',
     status: (row?.status || 'active') as MandateRecord['status'],
     authAmount: Number(row?.auth_amount ?? 0),
     authPaidAt: row?.auth_paid_at || undefined,
@@ -227,6 +227,9 @@ export function mapWorkspacePayload(payload: any): {
   billing?: BillingState;
   platformBilling?: PlatformBillingInfo;
 } {
+  if (!payload?.tenant?.id) {
+    throw new Error('Malformed workspace response from server.');
+  }
   const t = payload.tenant;
   return {
     tenant: {

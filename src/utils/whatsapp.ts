@@ -25,14 +25,22 @@ export function buildUpiUri(params: {
 }): string {
   const pa = encodeURIComponent(params.upiId.trim());
   const pn = encodeURIComponent(params.payeeName.trim());
-  const am = params.amount.toFixed(2);
+  const safeAmt =
+    Number.isFinite(params.amount) && params.amount > 0 ? params.amount : 0;
+  const am = safeAmt.toFixed(2);
   const tn = encodeURIComponent(params.note.trim());
   const cu = encodeURIComponent(params.currency ?? 'INR');
   return `upi://pay?pa=${pa}&pn=${pn}&am=${am}&cu=${cu}&tn=${tn}`;
 }
 
 export function formatBillingCycle(isoDate?: string): string {
-  const d = isoDate ? new Date(isoDate) : new Date();
+  const m = isoDate?.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const d = m
+    ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+    : isoDate
+    ? new Date(isoDate)
+    : new Date();
+  if (Number.isNaN(d.getTime())) return '';
   return d.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
 }
 

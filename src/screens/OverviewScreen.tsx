@@ -157,9 +157,10 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
   };
 
   const weeklySeries = useMemo(() => {
-    const source = isAdmin
-      ? payments
-      : payments.filter((p) => p.collectorId === activeCollector?.id);
+    const source =
+      isAdmin || can('view_revenue')
+        ? payments
+        : payments.filter((p) => p.collectorId === activeCollector?.id);
     const out: DailyBarPoint[] = [];
     for (let offset = -6; offset <= 0; offset += 1) {
       const iso = addDaysISO(offset);
@@ -178,9 +179,10 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
 
   // Multi-range time series for the expandable chart sheet (7D / 30D / 3M / 12M)
   const rangedSeries = useMemo<DailyBarPoint[]>(() => {
-    const source = isAdmin
-      ? payments
-      : payments.filter((p) => p.collectorId === activeCollector?.id);
+    const source =
+      isAdmin || can('view_revenue')
+        ? payments
+        : payments.filter((p) => p.collectorId === activeCollector?.id);
 
     if (chartRange === '7d') return weeklySeries;
 

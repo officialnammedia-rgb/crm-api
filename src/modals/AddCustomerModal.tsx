@@ -96,7 +96,9 @@ export const AddCustomerModal: React.FC<AddCustomerModalProps> = ({
       setFollowUpDate('');
       setNotes('');
     }
-  }, [visible, editingCustomer, settings.nextUserNumber, areas, plans, collectors, activeCollector]);
+    // Only reset when opening the sheet or switching which customer is being edited
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, editingCustomer?.id]);
 
   const handleSelectPlan = (id: string) => {
     setPlanId(id);

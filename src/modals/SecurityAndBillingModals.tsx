@@ -92,12 +92,17 @@ export const SubscriptionMandateModal: React.FC<{
   const [months, setMonths] = useState<1 | 3 | 6 | 12>(3);
   const [qrExpanded, setQrExpanded] = useState(false);
   const [upiCopied, setUpiCopied] = useState(false);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     if (!visible) {
       setQrExpanded(false);
       setUpiCopied(false);
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
     }
+    return () => {
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    };
   }, [visible]);
 
   const baseMonthlyPrice =
@@ -180,7 +185,8 @@ export const SubscriptionMandateModal: React.FC<{
       try {
         await navigator.clipboard.writeText(platformBilling.upiId);
         setUpiCopied(true);
-        setTimeout(() => setUpiCopied(false), 1800);
+        if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = setTimeout(() => setUpiCopied(false), 1800);
         return;
       } catch {
         // Fall through to Share
@@ -599,20 +605,30 @@ export const SecurityCenterModal: React.FC<{
   const [liveLogs, setLiveLogs] = useState(auditLogs);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible) {
+      setLiveLogs([]);
+      return;
+    }
+    let active = true;
     checkBiometricSupport().then((res) => {
+      if (!active) return;
       setBioAvailable(res.available);
       setBioLabel(res.label);
     });
     if (isSuperAdmin || isAdmin) {
-      fetchActivityLogs().then((rows) => setLiveLogs(rows));
+      fetchActivityLogs().then((rows) => {
+        if (active) setLiveLogs(rows);
+      });
     }
+    return () => {
+      active = false;
+    };
   }, [visible, isSuperAdmin, isAdmin, fetchActivityLogs]);
 
   const scopedLogs = isSuperAdmin
     ? liveLogs.slice(0, 50)
     : isAdmin
-    ? liveLogs.filter((l) => l.tenantId === activeTenant.id || !l.tenantId).slice(0, 50)
+    ? liveLogs.filter((l) => l.tenantId === activeTenant.id).slice(0, 50)
     : [];
 
   return (

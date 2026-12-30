@@ -196,6 +196,27 @@ function AppShell() {
   const [subscriptionOpen, setSubscriptionOpen] = useState(false);
   const [securityOpen, setSecurityOpen] = useState(false);
 
+  // Close all modals & reset tab when signing out or switching tenant scope
+  useEffect(() => {
+    setTab('overview');
+    setCustomerFilter('all');
+    setAddCustomerOpen(false);
+    setEditingCustomerId(null);
+    setSelectedCustomerId(null);
+    setSelectedCollectorId(null);
+    setSelectedBillId(null);
+    setQrCustomerId(null);
+    setBillsListOpen(false);
+    setSettlementsOpen(false);
+    setUpiSetupOpen(false);
+    setAddCollectorOpen(false);
+    setRoleSwitcherOpen(false);
+    setPlansOpen(false);
+    setAreasOpen(false);
+    setSubscriptionOpen(false);
+    setSecurityOpen(false);
+  }, [session?.authenticated, session?.tenantId]);
+
   const editingCustomer = editingCustomerId
     ? getCustomer(editingCustomerId) ?? null
     : null;

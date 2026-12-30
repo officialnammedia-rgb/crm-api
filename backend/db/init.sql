@@ -122,6 +122,7 @@ create table if not exists public.otp_challenges (
   created_at timestamptz not null default now()
 );
 create index if not exists idx_otp_phone_purpose on public.otp_challenges (phone, purpose, created_at desc);
+create index if not exists idx_otp_challenges_expires on public.otp_challenges (expires_at);
 
 -- 4. Phone Lockouts (brute-force protection; RLS locked to system role)
 create table if not exists public.otp_lockouts (

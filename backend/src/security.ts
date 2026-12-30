@@ -144,6 +144,7 @@ export async function dispatchEmailOtp(
   try {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
+      signal: AbortSignal.timeout(10000),
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${config.resendApiKey}`,
@@ -186,6 +187,7 @@ export async function dispatchSmsOtp(
     try {
       const res = await fetch('https://control.msg91.com/api/v5/otp', {
         method: 'POST',
+        signal: AbortSignal.timeout(10000),
         headers: {
           'Content-Type': 'application/json',
           authkey: config.msg91AuthKey,
